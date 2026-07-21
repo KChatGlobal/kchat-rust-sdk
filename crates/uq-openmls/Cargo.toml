@@ -33,5 +33,10 @@ extensions-draft = [
 
 [dev-dependencies]
 openmls = { workspace = true, features = ["fork-resolution", "libcrux-provider", "test-utils"] }
+openmls_basic_credential = { workspace = true, features = ["test-utils"] }
 criterion = { workspace = true }
-openmls_sqlite_storage = { git = "https://github.com/KChatGlobal/openmls.git", tag = "kchat-v0.9.1" }
+openmls_sqlite_storage = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-v0.9.1" }
+
+[[bench]]
+name = "pq_group_sizes"
+harness = false

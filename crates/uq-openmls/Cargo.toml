@@ -14,7 +14,7 @@ categories.workspace = true
 openmls = { workspace = true, features = ["fork-resolution"] }
 openmls_basic_credential = { workspace = true }
 openmls_traits = { workspace = true }
-openmls_rust_crypto = { workspace = true }
+openmls_libcrux_crypto = { workspace = true }
 kchat_storage_provider = { workspace = true }
 
 rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }

@@ -71,6 +71,8 @@ fn configure_connection(
     connection: &Connection,
     secret: &Option<SecretString>,
 ) -> Result<(), rusqlite::Error> {
+    // Set first: switching to WAL needs a lock and must wait, not fail.
+    connection.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     if let Some(secret) = secret {
         connection.pragma_update(None, SQLITE_PRAGMA_NAME_KEY, secret.expose_secret())?;
     }
@@ -79,7 +81,6 @@ fn configure_connection(
         SQLITE_PRAGMA_NAME_JOURNAL_MODE,
         SQLITE_JOURNAL_MODE_WAL,
     )?;
-    connection.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     Ok(())
 }
 
@@ -175,11 +176,26 @@ impl SqliteProvider {
         })
     }
 
+    /// Execute a read-only closure within one SQLite snapshot, without taking
+    /// the write lock. Do not write through the provider passed to `f`.
+    pub fn read_transaction<F, T>(&self, f: F) -> Result<T, rusqlite::Error>
+    where
+        F: for<'tx> FnOnce(&TransactionalSqliteProvider<'tx>) -> Result<T, crate::error::Error>,
+    {
+        self.mls_storage.read_transaction(|tx| {
+            let tx_provider = TransactionalSqliteProvider {
+                crypto: &self.crypto,
+                mls_storage: TransactionalStorageProvider::new(tx),
+            };
+            f(&tx_provider).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+        })
+    }
+
     /// Load a group from one database snapshot, including its current secrets.
     /// Writers can change an epoch row from current to past format atomically;
     /// all reads in a group load must therefore share the same transaction.
     pub fn load_group(&self, group_id: &str) -> Result<MlsGroup, Error> {
-        self.transaction(|tx_provider| Ok(crate::core::group(tx_provider, group_id, [])))?
+        self.read_transaction(|tx_provider| Ok(crate::core::group(tx_provider, group_id, [])))?
     }
 
     /// Load selected epochs together with the public group in one snapshot.
@@ -188,7 +204,7 @@ impl SqliteProvider {
         group_id: &str,
         epochs: impl IntoIterator<Item = GroupEpoch>,
     ) -> Result<MlsGroup, Error> {
-        self.transaction(|tx_provider| {
+        self.read_transaction(|tx_provider| {
             Ok(crate::core::group_with_epoch_message_secrets(
                 tx_provider,
                 group_id,
@@ -222,7 +238,8 @@ impl SqliteProvider {
                 let cleanup = (|| -> Result<(), rusqlite::Error> {
                     let mut connection = pool.open_fresh_connection()?;
                     connection.pragma_update(None, "secure_delete", false)?;
-                    let tx = connection.transaction()?;
+                    let tx = connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                     TransactionalStorageProvider::<JsonCodec>::new(&tx)
                         .delete_group_by_id(&group_id)?;
                     tx.commit()

@@ -36,6 +36,8 @@ fn configure_group_status_connection(
     connection: &Connection,
     secret: &Option<SecretString>,
 ) -> Result<(), rusqlite::Error> {
+    // Set first: switching to WAL needs a lock and must wait, not fail.
+    connection.busy_timeout(GROUP_STATUS_BUSY_TIMEOUT)?;
     if let Some(secret) = secret {
         connection.pragma_update(None, GROUP_STATUS_PRAGMA_NAME_KEY, secret.expose_secret())?;
     }
@@ -44,7 +46,6 @@ fn configure_group_status_connection(
         GROUP_STATUS_PRAGMA_NAME_JOURNAL_MODE,
         GROUP_STATUS_JOURNAL_MODE_WAL,
     )?;
-    connection.busy_timeout(GROUP_STATUS_BUSY_TIMEOUT)?;
     Ok(())
 }
 
@@ -383,6 +384,21 @@ pub fn process_all_messages(
 
     for messages_of_group in args.group_messages {
         let group_id = &messages_of_group.group_id;
+        if messages_of_group.messages.is_empty()
+            && matches!(
+                get_group_pending_operation(conn, group_id)?.into(),
+                GroupPendingOperation::None | GroupPendingOperation::LeaveGroup
+            )
+        {
+            result.group_results.push(GroupResult {
+                group_id: group_id.to_owned(),
+                members_to_remove: Vec::new(),
+                members_to_readd: Vec::new(),
+                error: None,
+            });
+            continue;
+        }
+
         emit_log(log, || format!("process message of group {}", group_id));
 
         let preload_epochs = messages_of_group
@@ -390,14 +406,39 @@ pub fn process_all_messages(
             .iter()
             .filter(|message| message.message_type != MessageType::Welcome)
             .map(|message| message.epoch.into());
-        let mut mls_group: Option<MlsGroup> = provider
-            .load_group_with_epoch_message_secrets(group_id, preload_epochs)
-            .ok();
+        let mut load_error = None;
+        let mut mls_group: Option<MlsGroup> =
+            match provider.load_group_with_epoch_message_secrets(group_id, preload_epochs) {
+                Ok(loaded_group) => Some(loaded_group),
+                Err(Error::GroupIsNotExisted) => None,
+                Err(err) => {
+                    let err_log = format!("load group error, group {}: {}", group_id, err);
+                    emit_log(log, || err_log.clone());
+                    // Keep going: a Welcome can replace the group and re-add
+                    // proposals need no group. The error stays unless a Welcome succeeds.
+                    load_error = Some(GroupError {
+                        error_code: convert_to_error_code(&err),
+                        error_message: err_log,
+                    });
+                    None
+                }
+            };
 
         let mut group_deleted = false;
         // Check desync to merge or clear pending commit
         if let Some(existing_group) = &mls_group {
             let Some(own_member_id) = own_id_from_leaf_node(existing_group) else {
+                let err_log = format!("own leaf node not found, group {}", group_id);
+                emit_log(log, || err_log.clone());
+                result.group_results.push(GroupResult {
+                    group_id: group_id.to_owned(),
+                    members_to_remove: Vec::new(),
+                    members_to_readd: Vec::new(),
+                    error: Some(GroupError {
+                        error_code: GroupErrorCode::Storage,
+                        error_message: err_log,
+                    }),
+                });
                 continue;
             };
 
@@ -627,6 +668,7 @@ pub fn process_all_messages(
                     {
                         Ok(new_group) => {
                             mls_group = Some(new_group);
+                            load_error = None;
                         }
                         Err(err) => {
                             emit_log(log, || {
@@ -795,7 +837,7 @@ pub fn process_all_messages(
                 .into_iter()
                 .map(|member_id| member_id.to_owned())
                 .collect(),
-            error,
+            error: error.or(load_error),
         });
     }
 

@@ -5,8 +5,10 @@ use std::{
 };
 
 use kchat_mls::{
-    AllMessagesOfGroupArgs, MessageType, MlsMessage, ProcessAllMessagesArgs,
-    open_group_status_connection, process_all_messages,
+    AllMessagesOfGroupArgs, CreateCustomProposalArgs, CustomProposalType, GroupPendingOperation,
+    MessageType, MlsMessage, ProcessAllMessagesArgs, create_custom_proposal,
+    get_group_pending_operation, insert_or_update_group_status, open_group_status_connection,
+    process_all_messages,
 };
 use openmls::group::{MlsGroupCreateConfig, MlsGroupJoinConfig};
 use uq_openmls::{
@@ -442,4 +444,334 @@ fn test_process_all_messages_empty_message_batch() {
     cleanup_db(&status_db);
     cleanup_db(&receiver_db);
     cleanup_db(&sender_db);
+}
+
+struct PendingCommitFixture {
+    sender_db: PathBuf,
+    receiver_db: PathBuf,
+    status_db: PathBuf,
+    receiver_provider: SqliteProvider,
+    group_status_conn: kchat_mls::GroupStatusConnection,
+    sender_provider: SqliteProvider,
+}
+
+impl PendingCommitFixture {
+    fn new(prefix: &str, group_id: &str) -> Self {
+        let sender_db = temp_db_path(&format!("{prefix}-sender"));
+        let receiver_db = temp_db_path(&format!("{prefix}-receiver"));
+        let status_db = temp_db_path(&format!("{prefix}-status"));
+        let sender_provider =
+            SqliteProvider::new(&sender_db.to_string_lossy(), &None).expect("sender provider");
+        let receiver_provider =
+            SqliteProvider::new(&receiver_db.to_string_lossy(), &None).expect("receiver provider");
+        let group_status_conn = open_group_status_connection(&status_db.to_string_lossy(), &None)
+            .expect("group status connection");
+        bootstrap_group(&sender_provider, &receiver_provider, group_id, 32);
+
+        Self {
+            sender_db,
+            receiver_db,
+            status_db,
+            receiver_provider,
+            group_status_conn,
+            sender_provider,
+        }
+    }
+
+    fn epoch(&self, group_id: &str) -> u64 {
+        group_context(&self.receiver_provider, group_id)
+            .expect("receiver context")
+            .epoch()
+            .as_u64()
+    }
+
+    /// Creates an own update commit on the receiver without merging it.
+    fn create_pending_update(&self, group_id: &str) {
+        let mut receiver_group =
+            group(&self.receiver_provider, group_id, []).expect("receiver group");
+        let signer = group_signer(&receiver_group, &self.receiver_provider).expect("signer");
+        update_leaf_node(&mut receiver_group, &self.receiver_provider, &signer)
+            .expect("pending update commit");
+        insert_or_update_group_status(
+            &self.group_status_conn,
+            group_id,
+            GroupPendingOperation::UpdateTree,
+        )
+        .expect("set pending status");
+    }
+
+    fn has_pending_commit(&self, group_id: &str) -> bool {
+        group(&self.receiver_provider, group_id, [])
+            .expect("receiver group")
+            .pending_commit()
+            .is_some()
+    }
+
+    fn pending_operation(&self, group_id: &str) -> GroupPendingOperation {
+        get_group_pending_operation(&self.group_status_conn, group_id)
+            .expect("pending status")
+            .into()
+    }
+
+    fn process_empty(
+        &self,
+        group_id: &str,
+        server_epoch: i64,
+    ) -> kchat_mls::ProcessAllMessagesResult {
+        process_all_messages(
+            &self.group_status_conn,
+            &self.receiver_provider,
+            ProcessAllMessagesArgs {
+                group_messages: vec![AllMessagesOfGroupArgs {
+                    group_id: group_id.to_owned(),
+                    messages: Vec::new(),
+                    current_epoch: server_epoch,
+                    current_tree_hash: Vec::new(),
+                    pending_epoch: server_epoch,
+                    pending_tree_hash: Vec::new(),
+                }],
+            },
+            &create_join_config(32),
+            None,
+        )
+        .expect("process_all_messages")
+    }
+}
+
+impl Drop for PendingCommitFixture {
+    fn drop(&mut self) {
+        cleanup_db(&self.status_db);
+        cleanup_db(&self.receiver_db);
+        cleanup_db(&self.sender_db);
+    }
+}
+
+#[test]
+fn test_empty_batch_still_resolves_pending_update_commit() {
+    let group_id = "group_pending_update_server_same";
+    let fixture = PendingCommitFixture::new("kchat-mls-pending-update-same", group_id);
+    let epoch = fixture.epoch(group_id);
+    fixture.create_pending_update(group_id);
+
+    let result = fixture.process_empty(group_id, epoch as i64);
+
+    assert_eq!(result.group_results.len(), 1);
+    assert!(!fixture.has_pending_commit(group_id));
+    assert_eq!(fixture.epoch(group_id), epoch);
+    assert_eq!(
+        fixture.pending_operation(group_id),
+        GroupPendingOperation::None
+    );
+}
+
+#[test]
+fn test_empty_batch_still_resolves_pending_created_group() {
+    let group_id = "group_pending_create_server_same";
+    let fixture = PendingCommitFixture::new("kchat-mls-pending-create-same", group_id);
+    let epoch = fixture.epoch(group_id);
+    insert_or_update_group_status(
+        &fixture.group_status_conn,
+        group_id,
+        GroupPendingOperation::CreateGroup,
+    )
+    .expect("set pending status");
+
+    let result = fixture.process_empty(group_id, epoch as i64);
+
+    assert_eq!(result.deleted_groups, vec![group_id.to_owned()]);
+    assert!(group_context(&fixture.receiver_provider, group_id).is_err());
+}
+
+#[test]
+fn test_load_group_error_is_reported_in_group_result() {
+    let group_id = "group_load_error_reported";
+    let fixture = PendingCommitFixture::new("kchat-mls-load-error-reported", group_id);
+    let commits = build_commit_messages(&fixture.sender_provider, group_id, 1);
+    let epoch = fixture.epoch(group_id) as i64;
+
+    let raw = rusqlite::Connection::open(&fixture.receiver_db).expect("raw receiver connection");
+    let removed = raw
+        .execute("DELETE FROM openmls_group_epoch_message_secrets", [])
+        .expect("remove epoch message secrets");
+    assert!(removed > 0, "fixture should store epoch message secrets");
+    drop(raw);
+
+    let result = process_all_messages(
+        &fixture.group_status_conn,
+        &fixture.receiver_provider,
+        ProcessAllMessagesArgs {
+            group_messages: vec![AllMessagesOfGroupArgs {
+                group_id: group_id.to_owned(),
+                messages: commits,
+                current_epoch: epoch,
+                current_tree_hash: Vec::new(),
+                pending_epoch: epoch,
+                pending_tree_hash: Vec::new(),
+            }],
+        },
+        &create_join_config(32),
+        None,
+    )
+    .expect("process_all_messages");
+
+    assert_eq!(result.group_results.len(), 1);
+    let error = result.group_results[0]
+        .error
+        .as_ref()
+        .expect("load failure must be reported");
+    assert!(error.error_message.contains("load group error"));
+    assert!(result.deleted_groups.is_empty());
+}
+
+#[test]
+fn test_welcome_recovers_group_that_cannot_load() {
+    let group_id = "group_load_error_welcome";
+    let fixture = PendingCommitFixture::new("kchat-mls-load-error-welcome", group_id);
+
+    let key_package = generate_key_package(
+        RECEIVER_ID,
+        &fixture.receiver_provider,
+        DEFAULT_CIPHERSUITE,
+        false,
+        None,
+    )
+    .expect("receiver key package");
+    let mut sender_group = group(&fixture.sender_provider, group_id, []).expect("sender group");
+    let signer = group_signer(&sender_group, &fixture.sender_provider).expect("signer");
+    let added = add_members(
+        &mut sender_group,
+        &fixture.sender_provider,
+        &signer,
+        &[key_package],
+    )
+    .expect("re-add receiver");
+    merge_pending_commit(&mut sender_group, &fixture.sender_provider).expect("merge add");
+    let welcome_epoch = sender_group.epoch().as_u64() as i64;
+
+    let raw = rusqlite::Connection::open(&fixture.receiver_db).expect("raw receiver connection");
+    raw.execute("DELETE FROM openmls_group_epoch_message_secrets", [])
+        .expect("remove epoch message secrets");
+    drop(raw);
+
+    let result = process_all_messages(
+        &fixture.group_status_conn,
+        &fixture.receiver_provider,
+        ProcessAllMessagesArgs {
+            group_messages: vec![AllMessagesOfGroupArgs {
+                group_id: group_id.to_owned(),
+                messages: vec![MlsMessage {
+                    blob: added.welcome,
+                    epoch: welcome_epoch as u64,
+                    sender: SENDER_ID.to_owned(),
+                    message_type: MessageType::Welcome,
+                }],
+                current_epoch: welcome_epoch,
+                current_tree_hash: Vec::new(),
+                pending_epoch: welcome_epoch,
+                pending_tree_hash: Vec::new(),
+            }],
+        },
+        &create_join_config(32),
+        None,
+    )
+    .expect("process_all_messages");
+
+    assert_eq!(result.group_results.len(), 1);
+    assert!(result.group_results[0].error.is_none());
+    assert_eq!(fixture.epoch(group_id) as i64, welcome_epoch);
+}
+
+#[test]
+fn test_failed_welcome_keeps_load_group_error() {
+    let group_id = "group_load_error_bad_welcome";
+    let fixture = PendingCommitFixture::new("kchat-mls-load-error-bad-welcome", group_id);
+    let epoch = fixture.epoch(group_id) as i64;
+
+    let raw = rusqlite::Connection::open(&fixture.receiver_db).expect("raw receiver connection");
+    raw.execute("DELETE FROM openmls_group_epoch_message_secrets", [])
+        .expect("remove epoch message secrets");
+    drop(raw);
+
+    let result = process_all_messages(
+        &fixture.group_status_conn,
+        &fixture.receiver_provider,
+        ProcessAllMessagesArgs {
+            group_messages: vec![AllMessagesOfGroupArgs {
+                group_id: group_id.to_owned(),
+                messages: vec![MlsMessage {
+                    blob: vec![0xff],
+                    epoch: epoch as u64,
+                    sender: SENDER_ID.to_owned(),
+                    message_type: MessageType::Welcome,
+                }],
+                current_epoch: epoch,
+                current_tree_hash: Vec::new(),
+                pending_epoch: epoch,
+                pending_tree_hash: Vec::new(),
+            }],
+        },
+        &create_join_config(32),
+        None,
+    )
+    .expect("process_all_messages");
+
+    assert_eq!(result.group_results.len(), 1);
+    let error = result.group_results[0]
+        .error
+        .as_ref()
+        .expect("load failure must be reported when the Welcome fails");
+    assert!(error.error_message.contains("load group error"));
+}
+
+#[test]
+fn test_load_group_error_keeps_readd_proposals() {
+    let group_id = "group_load_error_readd";
+    let fixture = PendingCommitFixture::new("kchat-mls-load-error-readd", group_id);
+    let epoch = fixture.epoch(group_id) as i64;
+
+    let raw = rusqlite::Connection::open(&fixture.receiver_db).expect("raw receiver connection");
+    raw.execute("DELETE FROM openmls_group_epoch_message_secrets", [])
+        .expect("remove epoch message secrets");
+    drop(raw);
+
+    let readd = create_custom_proposal(
+        "carol/device-1",
+        group_id,
+        CreateCustomProposalArgs {
+            mls_fingerprint: "carol-fingerprint".to_owned(),
+            custom_proposal_type: CustomProposalType::ReAdd,
+        },
+    );
+    let result = process_all_messages(
+        &fixture.group_status_conn,
+        &fixture.receiver_provider,
+        ProcessAllMessagesArgs {
+            group_messages: vec![AllMessagesOfGroupArgs {
+                group_id: group_id.to_owned(),
+                messages: vec![MlsMessage {
+                    blob: readd,
+                    epoch: epoch as u64,
+                    sender: "carol-fingerprint".to_owned(),
+                    message_type: MessageType::Proposal,
+                }],
+                current_epoch: epoch,
+                current_tree_hash: Vec::new(),
+                pending_epoch: epoch,
+                pending_tree_hash: Vec::new(),
+            }],
+        },
+        &create_join_config(32),
+        None,
+    )
+    .expect("process_all_messages");
+
+    assert_eq!(result.group_results.len(), 1);
+    let group_result = &result.group_results[0];
+    assert!(
+        group_result
+            .error
+            .as_ref()
+            .is_some_and(|error| error.error_message.contains("load group error"))
+    );
+    assert_eq!(group_result.members_to_readd.len(), 1);
 }

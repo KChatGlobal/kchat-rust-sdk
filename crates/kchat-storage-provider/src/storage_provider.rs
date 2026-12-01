@@ -7,7 +7,7 @@ use std::{
 use openmls_traits::storage::{Key, StorageProvider, traits};
 use r2d2::{ManageConnection, Pool, PooledConnection};
 use refinery::error::WrapMigrationError;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{
     STORAGE_PROVIDER_VERSION,
@@ -142,9 +142,30 @@ impl SqliteConnectionPool {
     where
         F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, rusqlite::Error>,
     {
+        self.transaction_with_behavior(TransactionBehavior::Immediate, f)
+    }
+
+    /// Run a read-only closure in one snapshot without taking the write lock.
+    /// Writes inside it can fail with `SQLITE_BUSY` without waiting.
+    pub fn read_transaction<F, T>(&self, f: F) -> Result<T, rusqlite::Error>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, rusqlite::Error>,
+    {
+        self.transaction_with_behavior(TransactionBehavior::Deferred, f)
+    }
+
+    fn transaction_with_behavior<F, T>(
+        &self,
+        behavior: TransactionBehavior,
+        f: F,
+    ) -> Result<T, rusqlite::Error>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, rusqlite::Error>,
+    {
         let mut connection = self.checkout()?;
-        let tx = connection.transaction()?;
-        tx.busy_timeout(Duration::from_millis(5000))?;
+        // BEGIN IMMEDIATE waits for the write lock, so the timeout must be set first.
+        connection.busy_timeout(Duration::from_millis(5000))?;
+        let tx = connection.transaction_with_behavior(behavior)?;
         let result = f(&tx)?;
         tx.commit()?;
         Ok(result)
@@ -219,6 +240,14 @@ impl<C: Codec> SqliteStorageProvider<C> {
         F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, rusqlite::Error>,
     {
         self.connection.transaction(f)
+    }
+
+    /// Execute a read-only closure within a single SQLite snapshot.
+    pub fn read_transaction<F, T>(&self, f: F) -> Result<T, rusqlite::Error>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, rusqlite::Error>,
+    {
+        self.connection.read_transaction(f)
     }
 }
 

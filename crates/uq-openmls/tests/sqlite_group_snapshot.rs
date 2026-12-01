@@ -96,7 +96,7 @@ fn reproduce(transactional_reader: bool) {
 
     if transactional_reader {
         storage
-            .transaction(|tx| {
+            .read_transaction(|tx| {
                 let storage = TransactionalStorageProvider::<InterleavingCodec>::new(tx);
                 let loaded = MlsGroup::load_optimize(&storage, &group_id, [])
                     .unwrap()

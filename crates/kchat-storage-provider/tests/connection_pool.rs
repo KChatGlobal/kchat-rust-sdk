@@ -126,3 +126,55 @@ fn shared_connection_respects_max_size() -> Result<(), Box<dyn std::error::Error
     let _ = fs::remove_file(db_path);
     Ok(())
 }
+
+#[test]
+fn read_then_write_transaction_waits_for_concurrent_writer()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let db_path = temp_db_path().with_extension("upgrade.sqlite");
+    let opener_path = db_path.clone();
+    let shared = SqliteConnectionPool::new(2, move || {
+        let connection = Connection::open(&opener_path)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        Ok(connection)
+    });
+    shared.transaction(|tx| tx.execute("CREATE TABLE upgrade_test (id INTEGER)", []))?;
+    {
+        // Open both connections up front so the test measures lock waits only.
+        let _first = shared.checkout()?;
+        let _second = shared.checkout()?;
+    }
+
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let writer_shared = shared.clone();
+    let writer = thread::spawn(move || -> Result<(), rusqlite::Error> {
+        writer_shared.transaction(|tx| {
+            tx.execute("INSERT INTO upgrade_test VALUES (1)", [])?;
+            locked_tx.send(()).expect("failed to signal write lock");
+            thread::sleep(Duration::from_millis(300));
+            Ok(())
+        })
+    });
+
+    locked_rx.recv().expect("failed to wait for write lock");
+    let started = Instant::now();
+    // A deferred transaction would fail here with SQLITE_BUSY without waiting.
+    let rows_seen = shared.transaction(|tx| {
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM upgrade_test", [], |row| row.get(0))?;
+        tx.execute("INSERT INTO upgrade_test VALUES (2)", [])?;
+        Ok(count)
+    })?;
+    let waited = started.elapsed();
+    writer.join().expect("writer thread panicked")?;
+
+    assert_eq!(rows_seen, 1, "transaction should read the committed write");
+    assert!(
+        waited >= Duration::from_millis(200),
+        "expected to wait for the writer, only waited {waited:?}"
+    );
+
+    let _ = fs::remove_file(&db_path);
+    let _ = fs::remove_file(format!("{}-wal", db_path.display()));
+    let _ = fs::remove_file(format!("{}-shm", db_path.display()));
+    Ok(())
+}

@@ -393,7 +393,7 @@ pub fn process_all_messages_with_welcome_config_resolver<ResolveWelcomeConfig, R
 ) -> Result<ProcessAllMessagesResult, Error>
 where
     ResolveWelcomeConfig: Fn(&[u8]) -> Result<MlsGroupJoinConfig, ResolveError>,
-    ResolveError: fmt::Display,
+    ResolveError: std::fmt::Display,
 {
     emit_log(log, || "start process all messages".to_owned());
 

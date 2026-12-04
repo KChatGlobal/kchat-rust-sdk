@@ -106,6 +106,7 @@ impl TestClient {
             client_id: client_id.to_owned(),
             storage_path: db_path(&format!("{unique}-mls")),
             group_storage_path: db_path(&format!("{unique}-group-status")),
+            decrypted_message_ttl_hours: DECRYPTED_MESSAGE_TTL_HOURS,
         };
 
         let api = UqMls::new_with_ciphersuite_policy(
@@ -113,6 +114,7 @@ impl TestClient {
             config.storage_path.clone(),
             config.group_storage_path.clone(),
             MAX_PAST_EPOCHS,
+            config.decrypted_message_ttl_hours,
             None,
             OUT_OF_ORDER_TOLERANCE,
             MAXIMUM_FORWARD_DISTANCE,

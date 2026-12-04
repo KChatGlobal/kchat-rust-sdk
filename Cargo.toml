@@ -47,8 +47,8 @@ openmls_rust_crypto = { version = "0.6.0", features = ["draft-ietf-mls-pq-cipher
 openmls_libcrux_crypto = { version = "0.4.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 
 [patch.crates-io]
-openmls = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-v0.9.1" }
-openmls_basic_credential = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-v0.9.1" }
-openmls_traits = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-v0.9.1" }
-openmls_rust_crypto = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-v0.9.1" }
-openmls_libcrux_crypto = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-v0.9.1" }
+openmls = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-experimental" }
+openmls_basic_credential = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-experimental" }
+openmls_traits = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-experimental" }
+openmls_rust_crypto = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-experimental" }
+openmls_libcrux_crypto = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-experimental" }

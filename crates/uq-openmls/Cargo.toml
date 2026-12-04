@@ -36,7 +36,7 @@ openmls = { workspace = true, features = ["fork-resolution", "libcrux-provider",
 openmls_basic_credential = { workspace = true, features = ["test-utils"] }
 openmls_rust_crypto = { workspace = true }
 criterion = { workspace = true }
-openmls_sqlite_storage = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-v0.9.1" }
+openmls_sqlite_storage = { git = "https://github.com/KChatGlobal/openmls.git", branch = "feature/pq-experimental" }
 
 [[bench]]
 name = "pq_group_sizes"

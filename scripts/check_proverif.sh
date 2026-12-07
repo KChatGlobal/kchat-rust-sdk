@@ -8,7 +8,7 @@ require_outcomes() {
   local combined_model
   local output
 
-  combined_model="$(mktemp /private/tmp/kchat-proverif.XXXXXX)"
+  combined_model="$(mktemp "${TMPDIR:-/tmp}/kchat-proverif.XXXXXX")"
   trap 'rm -f "$combined_model"' RETURN
   cat proofs/proverif/cryptolib.pvl "$model" > "$combined_model"
   if ! output="$(proverif -in pitype "$combined_model")"; then

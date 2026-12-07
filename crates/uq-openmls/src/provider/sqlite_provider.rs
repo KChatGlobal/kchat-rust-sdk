@@ -6,7 +6,7 @@
 //! SQLite-based storage is persistent and will be saved to a file. It's useful for production applications
 //! where data persistence is required.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use kchat_storage_provider::{
     Codec, SqliteConnectionPool, SqliteStorageProvider, TransactionalStorageProvider,
@@ -43,14 +43,14 @@ impl Codec for JsonCodec {
 }
 
 pub struct SqliteProvider {
-    crypto: CryptoProvider,
+    crypto: Arc<CryptoProvider>,
     mls_storage: SqliteStorageProvider<JsonCodec>,
 }
 
 impl Clone for SqliteProvider {
     fn clone(&self) -> Self {
         Self {
-            crypto: CryptoProvider::new().expect("libcrux crypto provider should initialize"),
+            crypto: Arc::clone(&self.crypto),
             mls_storage: self.mls_storage.clone(),
         }
     }
@@ -144,7 +144,7 @@ impl SqliteProvider {
         ));
 
         let provider = Self {
-            crypto: CryptoProvider::new()?,
+            crypto: Arc::new(CryptoProvider::new()?),
             mls_storage,
         };
         emit(format!(

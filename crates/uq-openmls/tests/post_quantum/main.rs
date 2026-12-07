@@ -157,6 +157,74 @@ fn new_group_lifecycle_works_for_supported_ciphersuites() {
 }
 
 #[test]
+fn last_resort_key_package_advertises_only_its_ciphersuite() {
+    for ciphersuite in benchmark_and_correctness_ciphersuites() {
+        let group_id = format!("post_quantum_last_resort_{:04x}", ciphersuite as u16);
+        let alice_provider = OpenMlsLibcrux::default();
+        let bob_provider = OpenMlsLibcrux::default();
+
+        for last_resort in [false, true] {
+            let key_package =
+                generate_key_package(BOB, &bob_provider, ciphersuite, last_resort, None)
+                    .expect("Bob should generate a key package");
+            let key_package = KeyPackageIn::tls_deserialize_exact(&key_package)
+                .expect("key package should deserialize")
+                .validate(bob_provider.crypto(), ProtocolVersion::default())
+                .expect("key package should validate");
+            let advertised: Vec<u16> = key_package
+                .leaf_node()
+                .capabilities()
+                .ciphersuites()
+                .iter()
+                .filter(|suite| !suite.is_grease())
+                .map(|suite| suite.value())
+                .collect();
+            assert_eq!(
+                advertised,
+                [ciphersuite as u16],
+                "last_resort={last_resort} must advertise only {ciphersuite:?}"
+            );
+        }
+
+        let bob_key_package = generate_key_package(BOB, &bob_provider, ciphersuite, true, None)
+            .expect("Bob should generate a last-resort key package");
+        create_group(
+            &alice_provider,
+            ALICE,
+            &group_id,
+            ciphersuite,
+            &create_config(ciphersuite),
+            None,
+        )
+        .expect("Alice should create the group");
+        let mut alice_group = load_group(&alice_provider, &group_id);
+        let alice_signer = uq_openmls::core::group_signer(&alice_group, &alice_provider)
+            .expect("Alice should have a signer");
+        let add_result = add_members(
+            &mut alice_group,
+            &alice_provider,
+            &alice_signer,
+            &[bob_key_package],
+        )
+        .expect("Alice should add Bob with his last-resort key package");
+        alice_group
+            .merge_pending_commit(&alice_provider)
+            .expect("Alice should merge the add commit");
+        let bob_group = process_welcome(
+            &bob_provider,
+            &add_result.welcome,
+            &MlsGroupJoinConfig::builder()
+                .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
+                .use_ratchet_tree_extension(true)
+                .max_past_epochs(MAX_PAST_EPOCHS)
+                .build(),
+        )
+        .expect("Bob should join with his last-resort key package");
+        assert_eq!(bob_group.members().count(), 2);
+    }
+}
+
+#[test]
 fn full_pq_group_joins_with_external_ratchet_tree_for_ten_members() {
     let ciphersuite = Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87;
     let member_count = 10;

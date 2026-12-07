@@ -167,7 +167,7 @@ pub fn generate_key_package<Provider: OpenMlsProvider>(
         key_package_builder = key_package_builder
             .leaf_node_capabilities(Capabilities::new(
                 None,
-                None,
+                Some(&[ciphersuite]),
                 Some(&[ExtensionType::LastResort]),
                 None,
                 None,

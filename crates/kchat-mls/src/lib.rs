@@ -17,8 +17,8 @@ use rusqlite::{Connection, params};
 use secrecy::{ExposeSecret, SecretString};
 use uq_openmls::{
     core::{
-        Proposal, clear_pending_commit, delete_group, group, merge_pending_commit,
-        process_operation_message, process_proposal_message, process_welcome,
+        JoinedMember, Proposal, clear_pending_commit, delete_group, group, merge_pending_commit,
+        process_commit_message, process_proposal_message, process_welcome,
     },
     error::Error,
     provider::SqliteProvider,
@@ -580,76 +580,15 @@ pub fn process_all_messages(
             mls_group = None;
         }
 
-        let mut members_to_remove_hashmap = HashMap::new();
+        let mut members_to_remove_hashmap: HashMap<MemberInfo, u64> = HashMap::new();
         let mut members_to_readd: HashSet<MemberInfo> = HashSet::new();
-
-        let mut group_member_sets: Option<(HashSet<String>, HashSet<String>)> = None;
+        // Devices with a re-add request that no commit has followed yet.
+        let mut open_readd_ids: HashSet<String> = HashSet::new();
 
         let mut lastest_epoch = 0;
         for msg in &messages_of_group.messages {
             if msg.epoch > lastest_epoch && msg.message_type == MessageType::Commit {
                 lastest_epoch = msg.epoch;
-            }
-
-            if msg.message_type == MessageType::Proposal
-                && let Some(group) = &mut mls_group
-            {
-                if let Ok(proposal) = process_proposal_message(group, provider, &msg.blob) {
-                    emit_log(log, || {
-                        format!("start process proposal, group {}", group_id)
-                    });
-
-                    if proposal.proposal == Proposal::Remove {
-                        let (group_member_id_set, _) = group_member_sets
-                            .get_or_insert_with(|| collect_group_member_ids_and_jids(group));
-                        if group_member_id_set.contains(&proposal.sender) {
-                            members_to_remove_hashmap.insert(
-                                MemberInfo {
-                                    client_jid: extract_jid_from_member_id(&proposal.sender),
-                                    mls_client_id: Some(proposal.sender),
-                                    mls_fingerprint: Some(msg.sender.to_owned()),
-                                },
-                                msg.epoch,
-                            );
-                        }
-                    }
-
-                    emit_log(log, || format!("end process proposal, group {}", group_id));
-                } else if let Some(custom_proposal) = process_custom_proposal(&msg.blob) {
-                    emit_log(log, || {
-                        format!(
-                            "start process custom proposal, group {}, proposal {:?}",
-                            group_id, custom_proposal
-                        )
-                    });
-
-                    if let Some(client_jid) = custom_proposal.client_jid
-                        && custom_proposal.proposal_type == CustomProposalType::Remove
-                    {
-                        let (_, group_member_jid_set) = group_member_sets
-                            .get_or_insert_with(|| collect_group_member_ids_and_jids(group));
-                        if group_member_jid_set.contains(&client_jid) {
-                            emit_log(log, || {
-                                format!(
-                                    "process custom proposal, group {}, client jid {}",
-                                    group_id, client_jid
-                                )
-                            });
-                            members_to_remove_hashmap.insert(
-                                MemberInfo {
-                                    client_jid: Some(client_jid),
-                                    mls_client_id: None,
-                                    mls_fingerprint: None,
-                                },
-                                msg.epoch,
-                            );
-                        }
-                    }
-
-                    emit_log(log, || {
-                        format!("end process custom proposal, group {}", group_id)
-                    });
-                }
             }
         }
 
@@ -724,16 +663,27 @@ pub fn process_all_messages(
                         if let Some(mut current_group) = mls_group.take() {
                             match provider
                                 .transaction(|tx_provider| {
-                                    let _ = process_operation_message(
+                                    process_commit_message(
                                         &mut current_group,
                                         tx_provider,
                                         &msg.blob,
-                                    )?;
-                                    Ok(())
+                                    )
                                 })
                                 .map_err(|e| Error::ProcessMessage(e.to_string()))
                             {
-                                Ok(()) => {
+                                Ok(joined) => {
+                                    // A user who gets a leaf after leaving is back in, so the
+                                    // leave is void. A re-add is sent as a plain add, so while
+                                    // the device has an open re-add request the add may be that
+                                    // stale re-add: keep the removal then.
+                                    for JoinedMember { id, external } in joined {
+                                        if external || !open_readd_ids.contains(&id) {
+                                            let jid = extract_jid_from_member_id(&id);
+                                            members_to_remove_hashmap
+                                                .retain(|m, _| m.client_jid != jid);
+                                        }
+                                    }
+                                    open_readd_ids.clear();
                                     mls_group = Some(current_group);
                                 }
                                 Err(err) => {
@@ -802,21 +752,86 @@ pub fn process_all_messages(
                     }
                 }
                 MessageType::Proposal => {
-                    if let Some(custom_proposal) = process_custom_proposal(&msg.blob)
-                        && custom_proposal.proposal_type == CustomProposalType::ReAdd
-                        && msg.epoch > lastest_epoch
+                    // Checked here, not in the pre-pass, so that commits earlier in
+                    // this batch (e.g. the leaver's own join) are already applied.
+                    if let Some(group) = &mut mls_group
+                        && let Ok(proposal) = process_proposal_message(group, provider, &msg.blob)
                     {
-                        members_to_readd.insert(MemberInfo {
-                            client_jid: if let Some(client_jid) = &custom_proposal.client_jid {
-                                Some(client_jid.to_owned())
-                            } else if let Some(mls_client_id) = &custom_proposal.mls_client_id {
-                                extract_jid_from_member_id(mls_client_id)
-                            } else {
-                                None
-                            },
-                            mls_client_id: custom_proposal.mls_client_id,
-                            mls_fingerprint: Some(msg.sender.to_owned()),
+                        emit_log(log, || {
+                            format!("start process proposal, group {}", group_id)
                         });
+
+                        if proposal.proposal == Proposal::Remove {
+                            let client_jid = extract_jid_from_member_id(&proposal.sender);
+                            members_to_readd.retain(|m| m.client_jid != client_jid);
+                            members_to_remove_hashmap.insert(
+                                MemberInfo {
+                                    client_jid,
+                                    mls_client_id: Some(proposal.sender),
+                                    mls_fingerprint: Some(msg.sender.to_owned()),
+                                },
+                                msg.epoch,
+                            );
+                        }
+
+                        emit_log(log, || format!("end process proposal, group {}", group_id));
+                    } else if let Some(custom_proposal) = process_custom_proposal(&msg.blob)
+                        && custom_proposal.proposal_type == CustomProposalType::Remove
+                    {
+                        emit_log(log, || {
+                            format!(
+                                "start process custom proposal, group {}, proposal {:?}",
+                                group_id, custom_proposal
+                            )
+                        });
+
+                        if let Some(client_jid) = custom_proposal.client_jid
+                            && let Some(group) = &mls_group
+                        {
+                            let (_, group_member_jid_set) =
+                                collect_group_member_ids_and_jids(group);
+                            if group_member_jid_set.contains(&client_jid) {
+                                emit_log(log, || {
+                                    format!(
+                                        "process custom proposal, group {}, client jid {}",
+                                        group_id, client_jid
+                                    )
+                                });
+                                members_to_readd
+                                    .retain(|m| m.client_jid.as_ref() != Some(&client_jid));
+                                members_to_remove_hashmap.insert(
+                                    MemberInfo {
+                                        client_jid: Some(client_jid),
+                                        mls_client_id: None,
+                                        mls_fingerprint: None,
+                                    },
+                                    msg.epoch,
+                                );
+                            }
+                        }
+
+                        emit_log(log, || {
+                            format!("end process custom proposal, group {}", group_id)
+                        });
+                    } else if let Some(custom_proposal) = process_custom_proposal(&msg.blob)
+                        && custom_proposal.proposal_type == CustomProposalType::ReAdd
+                    {
+                        if let Some(mls_client_id) = &custom_proposal.mls_client_id {
+                            open_readd_ids.insert(mls_client_id.to_owned());
+                        }
+                        if msg.epoch > lastest_epoch {
+                            members_to_readd.insert(MemberInfo {
+                                client_jid: if let Some(client_jid) = &custom_proposal.client_jid {
+                                    Some(client_jid.to_owned())
+                                } else if let Some(mls_client_id) = &custom_proposal.mls_client_id {
+                                    extract_jid_from_member_id(mls_client_id)
+                                } else {
+                                    None
+                                },
+                                mls_client_id: custom_proposal.mls_client_id,
+                                mls_fingerprint: Some(msg.sender.to_owned()),
+                            });
+                        }
                     }
                 }
                 MessageType::Unknown => {

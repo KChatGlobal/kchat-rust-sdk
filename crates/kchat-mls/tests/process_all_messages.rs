@@ -775,3 +775,109 @@ fn test_load_group_error_keeps_readd_proposals() {
     );
     assert_eq!(group_result.members_to_readd.len(), 1);
 }
+
+fn process_messages(
+    fixture: &PendingCommitFixture,
+    group_id: &str,
+    epoch: i64,
+    messages: Vec<MlsMessage>,
+) -> kchat_mls::ProcessAllMessagesResult {
+    process_all_messages(
+        &fixture.group_status_conn,
+        &fixture.receiver_provider,
+        ProcessAllMessagesArgs {
+            group_messages: vec![AllMessagesOfGroupArgs {
+                group_id: group_id.to_owned(),
+                messages,
+                current_epoch: epoch,
+                current_tree_hash: Vec::new(),
+                pending_epoch: epoch,
+                pending_tree_hash: Vec::new(),
+            }],
+        },
+        &create_join_config(32),
+        None,
+    )
+    .expect("process_all_messages")
+}
+
+fn remove_proposal(member_id: &str, group_id: &str, epoch: u64) -> MlsMessage {
+    MlsMessage {
+        blob: create_custom_proposal(
+            member_id,
+            group_id,
+            CreateCustomProposalArgs {
+                mls_fingerprint: format!("{member_id}-fingerprint"),
+                custom_proposal_type: CustomProposalType::Remove,
+            },
+        ),
+        epoch,
+        sender: format!("{member_id}-fingerprint"),
+        message_type: MessageType::Proposal,
+    }
+}
+
+#[test]
+fn test_remove_proposal_for_member_added_in_same_batch() {
+    let group_id = "group_remove_after_add_same_batch";
+    let fixture = PendingCommitFixture::new("kchat-mls-remove-after-add", group_id);
+    let before_epoch = fixture.epoch(group_id) as i64;
+
+    // The sender adds carol; the receiver has not seen that commit yet.
+    let carol_key_package = generate_key_package(
+        "carol/device-1",
+        &fixture.sender_provider,
+        DEFAULT_CIPHERSUITE,
+        false,
+        None,
+    )
+    .expect("carol key package");
+    let mut sender_group = group(&fixture.sender_provider, group_id, []).expect("sender group");
+    let signer = group_signer(&sender_group, &fixture.sender_provider).expect("signer");
+    let add_result = add_members(
+        &mut sender_group,
+        &fixture.sender_provider,
+        &signer,
+        &[carol_key_package],
+    )
+    .expect("add carol");
+    merge_pending_commit(&mut sender_group, &fixture.sender_provider).expect("merge add");
+
+    let messages = vec![
+        MlsMessage {
+            blob: add_result.commit,
+            epoch: add_result.current_epoch,
+            sender: SENDER_ID.to_owned(),
+            message_type: MessageType::Commit,
+        },
+        remove_proposal("carol/device-1", group_id, add_result.current_epoch + 1),
+    ];
+    let result = process_messages(&fixture, group_id, before_epoch, messages);
+
+    let group_result = &result.group_results[0];
+    assert!(group_result.error.is_none());
+    assert_eq!(fixture.epoch(group_id) as i64, before_epoch + 1);
+    assert_eq!(group_result.members_to_remove.len(), 1);
+    assert_eq!(
+        group_result.members_to_remove[0].client_jid.as_deref(),
+        Some("carol")
+    );
+}
+
+#[test]
+fn test_remove_proposal_for_non_member_is_ignored() {
+    let group_id = "group_remove_non_member";
+    let fixture = PendingCommitFixture::new("kchat-mls-remove-non-member", group_id);
+    let epoch = fixture.epoch(group_id);
+
+    let result = process_messages(
+        &fixture,
+        group_id,
+        epoch as i64,
+        vec![remove_proposal("carol/device-1", group_id, epoch + 1)],
+    );
+
+    let group_result = &result.group_results[0];
+    assert!(group_result.error.is_none());
+    assert!(group_result.members_to_remove.is_empty());
+}

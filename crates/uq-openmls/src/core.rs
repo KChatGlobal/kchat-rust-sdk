@@ -7,10 +7,10 @@ use openmls::{
     },
     messages::proposals::Proposal as MlsProposal,
     prelude::{
-        BasicCredential, Capabilities, Ciphersuite, ExtensionType, KeyPackage, KeyPackageIn,
-        KeyPackageVerifyError, LeafNodeIndex, LeafNodeParameters, Lifetime, MlsMessageBodyIn,
-        MlsMessageBodyOut, MlsMessageIn, ProcessedMessageContent, Proposal as OpenMlsProposal,
-        ProtocolMessage, ProtocolVersion, Sender,
+        BasicCredential, Capabilities, Ciphersuite, Credential, ExtensionType, KeyPackage,
+        KeyPackageIn, KeyPackageVerifyError, LeafNodeIndex, LeafNodeParameters, Lifetime,
+        MlsMessageBodyIn, MlsMessageBodyOut, MlsMessageIn, ProcessedMessageContent,
+        Proposal as OpenMlsProposal, ProtocolMessage, ProtocolVersion, Sender,
         group_info::VerifiableGroupInfo,
         tls_codec::{Deserialize as _, Serialize as _},
     },
@@ -347,6 +347,58 @@ pub fn process_operation_message<Provider: OpenMlsProvider>(
         }
         _ => Err(Error::InvalidOperationMessage),
     }
+}
+
+/// A member that got a new leaf from a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinedMember {
+    pub id: String,
+    /// Joined by its own external commit. Otherwise it was added by a member
+    /// (an add, or a re-add, which is sent the same way).
+    pub external: bool,
+}
+
+/// Processes a commit message and merges it.
+///
+/// Returns the members that got a new leaf from it: those its Add proposals
+/// add, and the joiner of an external commit.
+pub fn process_commit_message<Provider: OpenMlsProvider>(
+    group: &mut MlsGroup,
+    provider: &Provider,
+    message: &[u8],
+) -> Result<Vec<JoinedMember>, Error> {
+    let protocol_message = protocol_message(message)?;
+    let external = protocol_message.is_external();
+    let ProcessedMessageContent::StagedCommitMessage(staged_commit) = group
+        .process_message(provider, protocol_message)?
+        .into_content()
+    else {
+        return Err(Error::InvalidOperationMessage);
+    };
+
+    let id = |credential: &Credential| {
+        BasicCredential::try_from(credential.clone())
+            .ok()
+            .and_then(|credential| String::from_utf8(credential.identity().to_vec()).ok())
+    };
+    let mut joined: Vec<JoinedMember> = staged_commit
+        .add_proposals()
+        .filter_map(|add| id(add.add_proposal().key_package().leaf_node().credential()))
+        .map(|id| JoinedMember {
+            id,
+            external: false,
+        })
+        .collect();
+    if external
+        && let Some(id) = staged_commit
+            .update_path_leaf_node()
+            .and_then(|leaf| id(leaf.credential()))
+    {
+        joined.push(JoinedMember { id, external: true });
+    }
+
+    group.merge_staged_commit(provider, *staged_commit)?;
+    Ok(joined)
 }
 
 /// Processes an operation message after loading only the message epoch secrets

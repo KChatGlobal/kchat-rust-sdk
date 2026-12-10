@@ -10,7 +10,8 @@ use std::{
 use kchat_mobile_sdk_rs::{
     mls::error::Error,
     mls::{
-        AddMembersResult, ProcessMessagesCallback, RemoveMembersResult, UpdateLeafNodeResult, UqMls,
+        AddMembersResult, MlsCiphersuite, ProcessMessagesCallback, RemoveMembersResult,
+        UpdateLeafNodeResult, UqMls,
     },
 };
 
@@ -548,4 +549,88 @@ fn wal_backed_decrypt_emits_cache_and_decrypt_logs_to_callback() {
     assert!(logs.iter().any(|log| log.contains("decrypt success")));
     assert!(logs.iter().any(|log| log.contains("cache store success")));
     assert!(logs.iter().any(|log| log.contains("cache hit")));
+}
+
+fn new_pq_policy_client(test_name: &str, client_id: &str) -> UqMls {
+    let unique = unique_name(test_name, client_id);
+    UqMls::new_with_ciphersuite_policy(
+        client_id.to_owned(),
+        db_path(&format!("{unique}-mls")),
+        db_path(&format!("{unique}-group-status")),
+        MAX_PAST_EPOCHS,
+        DECRYPTED_MESSAGE_TTL_HOURS,
+        None,
+        OUT_OF_ORDER_TOLERANCE,
+        MAXIMUM_FORWARD_DISTANCE,
+        MlsCiphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519,
+        vec![
+            MlsCiphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519,
+            MlsCiphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519,
+        ],
+        None,
+    )
+    .expect("should create UqMls with ciphersuite policy")
+}
+
+#[test]
+fn xwing_group_create_add_member_and_process_welcome() {
+    let test_name = "xwing_group_create_add_member_and_process_welcome";
+    let xwing = MlsCiphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519;
+    let classic = MlsCiphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    let alice = new_pq_policy_client(test_name, "alice");
+    let bob = new_pq_policy_client(test_name, "bob");
+
+    let bob_key_packages = bob
+        .generate_key_packages_for(xwing, 2, false, None)
+        .expect("bob should generate x-wing key packages");
+    assert_eq!(bob_key_packages.key_packages.len(), 2);
+    bob.generate_key_packages_for(xwing, 1, true, None)
+        .expect("bob should generate an x-wing last-resort key package");
+    bob.generate_key_packages(1, false, None)
+        .expect("default key packages still work");
+
+    let group_id = "group-xwing";
+    alice
+        .create_group_with_ciphersuite(group_id, xwing, None)
+        .expect("alice should create x-wing group");
+    assert_eq!(alice.group_ciphersuite(group_id).unwrap(), xwing);
+
+    let add = alice
+        .add_members(group_id, &[bob_key_packages.key_packages[0].clone()])
+        .expect("alice should add bob from x-wing key package");
+    alice
+        .merge_pending_commit(group_id)
+        .expect("alice should merge pending commit");
+    bob.process_welcome(&add.welcome)
+        .expect("bob should process x-wing welcome");
+    assert_eq!(bob.group_ciphersuite(group_id).unwrap(), xwing);
+
+    let mut members = bob.members(group_id).expect("bob should load members");
+    members.sort();
+    assert_eq!(members, vec!["alice".to_owned(), "bob".to_owned()]);
+    assert_eq!(
+        alice.group_epoch(group_id).unwrap().tree_hash,
+        bob.group_epoch(group_id).unwrap().tree_hash
+    );
+
+    alice
+        .create_group("group-classic", None)
+        .expect("default create_group still works");
+    assert_eq!(alice.group_ciphersuite("group-classic").unwrap(), classic);
+}
+
+#[test]
+fn default_client_rejects_xwing() {
+    let client = TestClient::new("default_client_rejects_xwing", "alice");
+    let xwing = MlsCiphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519;
+    assert!(matches!(
+        client.api.generate_key_packages_for(xwing, 1, false, None),
+        Err(Error::UnsupportedCiphersuite(_))
+    ));
+    assert!(matches!(
+        client
+            .api
+            .create_group_with_ciphersuite("group-xwing", xwing, None),
+        Err(Error::UnsupportedCiphersuite(_))
+    ));
 }

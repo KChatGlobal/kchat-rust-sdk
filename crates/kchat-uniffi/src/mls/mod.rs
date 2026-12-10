@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -7,7 +8,8 @@ use kchat_mls::{
     CreateCustomProposalArgs, GroupPendingOperation, GroupStatusConnection,
     OP_JOIN_BY_EXTERNAL_COMMIT, OP_NONE, create_custom_proposal, delete_group_status,
     extract_jid_from_member_id, get_group_pending_operation, get_group_pending_operations_batch,
-    insert_or_update_group_status, open_group_status_connection, process_all_messages,
+    insert_or_update_group_status, open_group_status_connection,
+    process_all_messages_with_welcome_config_resolver,
 };
 use kchat_storage_provider::DecryptedApplicationMessage;
 use openmls::{
@@ -22,6 +24,7 @@ use openmls_traits::OpenMlsProvider;
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use uq_openmls::{
+    ciphersuite::{KchatCiphersuite, ensure_supported_ciphersuite, requires_external_ratchet_tree},
     core::{self, DEFAULT_CIPHERSUITE},
     provider::SqliteProvider,
 };
@@ -39,6 +42,7 @@ pub trait ProcessMessagesCallback: Send + Sync {
 pub struct UqMls {
     client_id: String,
     ciphersuite: u16,
+    supported_ciphersuites: BTreeSet<u16>,
     wire_format_policy: WireFormatPolicy,
     use_ratchet_tree_extension: bool,
     max_past_epochs: u16,
@@ -52,6 +56,46 @@ pub struct UqMls {
 enum WalDecryptOutcome {
     Message(core::ProcessApplicationMessageResult),
     MessageIdConflict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[allow(non_camel_case_types)]
+pub enum MlsCiphersuite {
+    MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519,
+    MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519,
+    MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87,
+}
+
+impl From<MlsCiphersuite> for KchatCiphersuite {
+    fn from(value: MlsCiphersuite) -> Self {
+        match value {
+            MlsCiphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 => {
+                KchatCiphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519
+            }
+            MlsCiphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519 => {
+                KchatCiphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519
+            }
+            MlsCiphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87 => {
+                KchatCiphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87
+            }
+        }
+    }
+}
+
+impl From<KchatCiphersuite> for MlsCiphersuite {
+    fn from(value: KchatCiphersuite) -> Self {
+        match value {
+            KchatCiphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 => {
+                Self::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519
+            }
+            KchatCiphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519 => {
+                Self::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519
+            }
+            KchatCiphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87 => {
+                Self::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87
+            }
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -80,6 +124,36 @@ impl UqMls {
 
     fn ciphersuite(&self) -> Result<Ciphersuite, Error> {
         Ok(Ciphersuite::try_from(self.ciphersuite)?)
+    }
+
+    fn require_supported_ciphersuite(
+        &self,
+        ciphersuite: MlsCiphersuite,
+    ) -> Result<Ciphersuite, Error> {
+        self.require_supported_ciphersuite_u16(
+            KchatCiphersuite::from(ciphersuite).to_openmls() as u16
+        )
+    }
+
+    fn require_supported_ciphersuite_u16(&self, value: u16) -> Result<Ciphersuite, Error> {
+        let ciphersuite = Ciphersuite::try_from(value)?;
+        ensure_supported_ciphersuite(ciphersuite)?;
+        if !self.supported_ciphersuites.contains(&value) {
+            return Err(Error::UnsupportedCiphersuite(format!(
+                "{ciphersuite:?} is not enabled for this instance"
+            )));
+        }
+        core::ensure_ciphersuite_supported(&self.provider, ciphersuite)?;
+        Ok(ciphersuite)
+    }
+
+    fn welcome_join_config(&self, welcome: &[u8]) -> Result<MlsGroupJoinConfig, Error> {
+        let ciphersuite = core::welcome_ciphersuite(welcome)?;
+        self.require_supported_ciphersuite_u16(ciphersuite as u16)?;
+        if requires_external_ratchet_tree(ciphersuite) {
+            return Err(Error::ExternalRatchetTreeRequired);
+        }
+        Ok(self.build_join_config(None))
     }
 
     fn wire_format_policy(&self) -> OpenMlsWireFormatPolicy {
@@ -547,6 +621,7 @@ impl UqMls {
         Ok(UqMls {
             client_id,
             ciphersuite: DEFAULT_CIPHERSUITE.into(),
+            supported_ciphersuites: [DEFAULT_CIPHERSUITE as u16].into_iter().collect(),
             wire_format_policy: WireFormatPolicy::PureCiphertext,
             use_ratchet_tree_extension: true,
             max_past_epochs,
@@ -556,6 +631,49 @@ impl UqMls {
             conn,
             provider,
         })
+    }
+
+    #[uniffi::constructor]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_ciphersuite_policy(
+        client_id: String,
+        storage_path: String,
+        group_storage_path: String,
+        max_past_epochs: u16,
+        decrypted_message_ttl_hours: u64,
+        password: Option<String>,
+        out_of_order_tolerance: u32,
+        maximum_forward_distance: u32,
+        preferred_ciphersuite: MlsCiphersuite,
+        supported_ciphersuites: Vec<MlsCiphersuite>,
+        callback: Option<Arc<dyn ProcessMessagesCallback>>,
+    ) -> Result<UqMls, Error> {
+        let mut instance = Self::new(
+            client_id,
+            storage_path,
+            group_storage_path,
+            max_past_epochs,
+            decrypted_message_ttl_hours,
+            password,
+            out_of_order_tolerance,
+            maximum_forward_distance,
+            callback,
+        )?;
+        instance.supported_ciphersuites = supported_ciphersuites
+            .into_iter()
+            .map(|ciphersuite| KchatCiphersuite::from(ciphersuite).to_openmls() as u16)
+            .collect();
+        if instance.supported_ciphersuites.is_empty() {
+            return Err(Error::UnsupportedCiphersuite(
+                "at least one ciphersuite must be enabled".to_owned(),
+            ));
+        }
+        for ciphersuite in instance.supported_ciphersuites.clone() {
+            instance.require_supported_ciphersuite_u16(ciphersuite)?;
+        }
+        instance.ciphersuite = KchatCiphersuite::from(preferred_ciphersuite).to_openmls() as u16;
+        instance.require_supported_ciphersuite_u16(instance.ciphersuite)?;
+        Ok(instance)
     }
 
     pub fn generate_signature_key(&self) -> Result<SignaturePublicKey, Error> {
@@ -573,12 +691,28 @@ impl UqMls {
         last_resort: bool,
         public_key: Option<Vec<u8>>,
     ) -> Result<GenerateKeyPackagesResult, Error> {
+        self.generate_key_packages_for(
+            KchatCiphersuite::from_u16(self.ciphersuite)?.into(),
+            quantity,
+            last_resort,
+            public_key,
+        )
+    }
+
+    pub fn generate_key_packages_for(
+        &self,
+        ciphersuite: MlsCiphersuite,
+        quantity: u16,
+        last_resort: bool,
+        public_key: Option<Vec<u8>>,
+    ) -> Result<GenerateKeyPackagesResult, Error> {
+        let ciphersuite = self.require_supported_ciphersuite(ciphersuite)?;
         let mut result = GenerateKeyPackagesResult::default();
         for _ in 0..quantity {
             result.key_packages.push(core::generate_key_package(
                 &self.client_id,
                 &self.provider,
-                self.ciphersuite()?,
+                ciphersuite,
                 last_resort,
                 public_key.clone(),
             )?);
@@ -588,14 +722,37 @@ impl UqMls {
     }
 
     pub fn create_group(&self, group_id: &str, public_key: Option<Vec<u8>>) -> Result<(), Error> {
+        self.create_group_with_ciphersuite(
+            group_id,
+            KchatCiphersuite::from_u16(self.ciphersuite)?.into(),
+            public_key,
+        )
+    }
+
+    pub fn create_group_with_ciphersuite(
+        &self,
+        group_id: &str,
+        ciphersuite: MlsCiphersuite,
+        public_key: Option<Vec<u8>>,
+    ) -> Result<(), Error> {
         if self.provider.load_group(group_id).is_ok() {
             return Err(Error::GroupIsAlreadyExisted);
         }
 
-        let ciphersuite = self.ciphersuite()?;
+        let ciphersuite = self.require_supported_ciphersuite(ciphersuite)?;
+        if requires_external_ratchet_tree(ciphersuite) {
+            return Err(Error::ExternalRatchetTreeRequired);
+        }
         let config = MlsGroupCreateConfig::builder()
             .wire_format_policy(self.wire_format_policy())
             .ciphersuite(ciphersuite)
+            .capabilities(openmls::prelude::Capabilities::new(
+                None,
+                Some(&[ciphersuite]),
+                None,
+                None,
+                None,
+            ))
             .use_ratchet_tree_extension(self.use_ratchet_tree_extension)
             .max_past_epochs(self.max_past_epochs as usize)
             .sender_ratchet_configuration(SenderRatchetConfiguration::new(
@@ -750,10 +907,10 @@ impl UqMls {
     }
 
     pub fn process_welcome(&self, welcome: &[u8]) -> Result<(), Error> {
+        let join_config = self.welcome_join_config(welcome)?;
         self.provider
             .transaction(|tx_provider| {
-                core::process_welcome(tx_provider, welcome, &self.build_join_config(None))
-                    .map(|_| ())
+                core::process_welcome(tx_provider, welcome, &join_config).map(|_| ())
             })
             .map_err(|e| Error::Sqlite(e.to_string()))?;
 
@@ -1006,7 +1163,8 @@ impl UqMls {
         group_info: &[u8],
         public_key: Option<Vec<u8>>,
     ) -> Result<JoinByExternalCommitResult, Error> {
-        let ciphersuite = self.ciphersuite()?;
+        let ciphersuite = core::group_info_ciphersuite(group_info)?;
+        self.require_supported_ciphersuite_u16(ciphersuite as u16)?;
         let config = self.build_join_config(None);
 
         let result = self
@@ -1036,12 +1194,25 @@ impl UqMls {
         args: &[JoinByExternalCommitArgs],
         public_key: Option<Vec<u8>>,
     ) -> Result<Vec<WrappedJoinByExternalCommitResult>, Error> {
-        let ciphersuite = self.ciphersuite()?;
         let config = self.build_join_config(None);
 
         Ok(args
             .iter()
             .map(|arg| {
+                let ciphersuite = match core::group_info_ciphersuite(&arg.group_info)
+                    .map_err(Error::from)
+                    .and_then(|ciphersuite| {
+                        self.require_supported_ciphersuite_u16(ciphersuite as u16)
+                    }) {
+                    Ok(ciphersuite) => ciphersuite,
+                    Err(err) => {
+                        return WrappedJoinByExternalCommitResult {
+                            group_id: arg.group_id.to_owned(),
+                            result: None,
+                            err: Some(err.to_string()),
+                        };
+                    }
+                };
                 match self.provider.transaction(|tx_provider| {
                     core::join_by_external_commit(
                         tx_provider,
@@ -1175,6 +1346,11 @@ impl UqMls {
                 pending_operation: None,
             },
         })
+    }
+
+    pub fn group_ciphersuite(&self, group_id: &str) -> Result<MlsCiphersuite, Error> {
+        let ciphersuite = core::group_context(&self.provider, group_id)?.ciphersuite();
+        Ok(KchatCiphersuite::from_u16(ciphersuite as u16)?.into())
     }
 
     pub fn group_context(&self, group_id: &str) -> Result<WrappedGroupContextResult, Error> {
@@ -1325,7 +1501,7 @@ impl UqMls {
             move |msg: String| cb.on_trigger(msg)
         });
 
-        let result = process_all_messages(
+        let result = process_all_messages_with_welcome_config_resolver(
             &self.conn,
             &self.provider,
             kchat_mls::ProcessAllMessagesArgs {
@@ -1351,15 +1527,7 @@ impl UqMls {
                     })
                     .collect(),
             },
-            &MlsGroupJoinConfig::builder()
-                .wire_format_policy(self.wire_format_policy())
-                .use_ratchet_tree_extension(self.use_ratchet_tree_extension)
-                .max_past_epochs(self.max_past_epochs as usize)
-                .sender_ratchet_configuration(SenderRatchetConfiguration::new(
-                    self.out_of_order_tolerance,
-                    self.maximum_forward_distance,
-                ))
-                .build(),
+            |welcome| self.welcome_join_config(welcome),
             log_fn.as_ref().map(|f| f as &dyn Fn(String)),
         )?;
 

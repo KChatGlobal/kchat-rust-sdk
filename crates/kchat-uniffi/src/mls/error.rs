@@ -54,6 +54,8 @@ pub enum Error {
     CreationFromExternal(String),
     #[error("Missing ratchet tree error")]
     MissingRatchetTree,
+    #[error("External ratchet tree is required for this ciphersuite")]
+    ExternalRatchetTreeRequired,
     #[error("Credential is existed.")]
     CredentialIsExisted,
     #[error("Remove members error: {0}")]
@@ -98,6 +100,8 @@ pub enum Error {
     InvalidDecryptedMessageTtl,
     #[error("Message ID is already bound to different ciphertext")]
     MessageIdConflict,
+    #[error("Unsupported ciphersuite: {0}")]
+    UnsupportedCiphersuite(String),
 }
 
 impl From<String> for Error {
@@ -153,6 +157,7 @@ impl From<MlsError> for Error {
             MlsError::ReAdd(e) => Self::ReAdd(e),
             MlsError::CommitBuilderStage(e) => Self::CommitBuilderStage(e),
             MlsError::Proposal(e) => Self::Proposal(e),
+            MlsError::UnsupportedCiphersuite(e) => Self::UnsupportedCiphersuite(e),
         }
     }
 }

@@ -239,7 +239,7 @@ dependencies = [
  "bitflags",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -1653,15 +1653,6 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
@@ -2403,7 +2394,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 [[package]]
 name = "openmls"
 version = "0.9.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "backtrace",
  "itertools 0.14.0",
@@ -2431,7 +2422,7 @@ dependencies = [
 [[package]]
 name = "openmls_basic_credential"
 version = "0.6.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "ml-dsa",
@@ -2447,7 +2438,7 @@ dependencies = [
 [[package]]
 name = "openmls_libcrux_crypto"
 version = "0.4.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "hpke-rs",
  "hpke-rs-crypto",
@@ -2459,6 +2450,7 @@ dependencies = [
  "libcrux-hmac-drbg",
  "libcrux-sha2",
  "libcrux-traits",
+ "ml-dsa",
  "openmls_memory_storage",
  "openmls_traits",
  "rand 0.10.2",
@@ -2468,7 +2460,7 @@ dependencies = [
 [[package]]
 name = "openmls_memory_storage"
 version = "0.6.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "hex",
  "log",
@@ -2481,7 +2473,7 @@ dependencies = [
 [[package]]
 name = "openmls_rust_crypto"
 version = "0.6.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305 0.10.1",
@@ -2507,7 +2499,7 @@ dependencies = [
 [[package]]
 name = "openmls_serialization_helpers"
 version = "0.1.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2518,7 +2510,7 @@ dependencies = [
 [[package]]
 name = "openmls_sqlite_storage"
 version = "0.3.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "openmls_traits",
  "refinery",
@@ -2529,10 +2521,11 @@ dependencies = [
 [[package]]
 name = "openmls_test"
 version = "0.3.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "openmls_libcrux_crypto",
  "openmls_rust_crypto",
+ "openmls_sqlite_storage",
  "openmls_traits",
  "quote",
  "syn 2.0.119",
@@ -2541,7 +2534,7 @@ dependencies = [
 [[package]]
 name = "openmls_traits"
 version = "0.6.0"
-source = "git+https://github.com/KChatGlobal/openmls.git?tag=kchat-v0.9.1#82d5aa70a196b9575ee1965b69366cc1ca1e7d2c"
+source = "git+https://github.com/KChatGlobal/openmls.git?branch=feature%2Fpq-experimental#1967da2743fcc7a8957a6a7c23d3116caf1437af"
 dependencies = [
  "serde",
  "tls_codec",
@@ -3525,7 +3518,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys",
@@ -3921,6 +3914,7 @@ dependencies = [
  "kchat_storage_provider",
  "openmls",
  "openmls_basic_credential",
+ "openmls_libcrux_crypto",
  "openmls_rust_crypto",
  "openmls_sqlite_storage",
  "openmls_traits",

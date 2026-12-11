@@ -933,10 +933,7 @@ fn sender_matches_member_id(member_id: &str, sender: &str) -> bool {
         return false;
     }
 
-    member_id == sender
-        || member_id
-            .split_once('/')
-            .is_some_and(|(_, fingerprint)| fingerprint == sender)
+    member_id.ends_with(sender)
 }
 
 fn id_from_credential(cred: &Credential) -> Option<String> {
@@ -1014,21 +1011,26 @@ pub fn get_all_group_ids(provider: &SqliteProvider) -> Vec<String> {
 mod tests {
     use super::sender_matches_member_id;
 
-    #[test]
-    fn sender_matches_full_member_id_or_exact_fingerprint() {
-        let member_id = "alice@example.com/device-fingerprint";
+    // Client member id format: `jid/<resource>-<fingerprint>`.
+    const MEMBER_ID: &str = "alice@example.com/Android-d1-5b2e9c4a-7f13-4d8e-a6b0-1c9f3e2d8a71";
 
-        assert!(sender_matches_member_id(member_id, member_id));
-        assert!(sender_matches_member_id(member_id, "device-fingerprint"));
+    #[test]
+    fn sender_matches_fingerprint_or_full_member_id() {
+        assert!(sender_matches_member_id(
+            MEMBER_ID,
+            "5b2e9c4a-7f13-4d8e-a6b0-1c9f3e2d8a71"
+        ));
+        assert!(sender_matches_member_id(MEMBER_ID, MEMBER_ID));
     }
 
     #[test]
-    fn sender_rejects_partial_or_empty_matches() {
-        let member_id = "alice@example.com/device-fingerprint";
-
-        assert!(!sender_matches_member_id(member_id, "alice@example.com"));
-        assert!(!sender_matches_member_id(member_id, "device"));
-        assert!(!sender_matches_member_id(member_id, "fingerprint"));
-        assert!(!sender_matches_member_id(member_id, ""));
+    fn sender_rejects_other_device_jid_resource_or_empty() {
+        assert!(!sender_matches_member_id(
+            MEMBER_ID,
+            "c84f1a3d-2e6b-4f9c-b7d5-0a3e6c1f9b42"
+        ));
+        assert!(!sender_matches_member_id(MEMBER_ID, "alice@example.com"));
+        assert!(!sender_matches_member_id(MEMBER_ID, "Android-d1"));
+        assert!(!sender_matches_member_id(MEMBER_ID, ""));
     }
 }

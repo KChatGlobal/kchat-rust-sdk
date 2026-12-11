@@ -687,7 +687,26 @@ pub fn process_all_messages(
                                     mls_group = Some(current_group);
                                 }
                                 Err(err) => {
-                                    mls_group = Some(current_group);
+                                    mls_group = match provider
+                                        .load_group_with_epoch_message_secrets(
+                                            group_id,
+                                            [msg.epoch.into()],
+                                        ) {
+                                        Ok(fresh_group) => Some(fresh_group),
+                                        Err(load_err) => {
+                                            let reload_log = format!(
+                                                "process commit - reload group after error failed, group {}: {}",
+                                                group_id, load_err
+                                            );
+                                            emit_log(log, || reload_log.clone());
+                                            error = Some(GroupError {
+                                                error_code: convert_to_error_code(&load_err),
+                                                error_message: reload_log,
+                                            });
+                                            members_to_remove_hashmap.clear();
+                                            break 'process_operation;
+                                        }
+                                    };
                                     let err_log = format!(
                                         "process commit error, group {}: {}",
                                         group_id, err

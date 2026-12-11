@@ -19,8 +19,20 @@ use uq_openmls::{
     provider::SqliteProvider,
 };
 
-const SENDER_ID: &str = "alice";
-const RECEIVER_ID: &str = "bob";
+// Member ids use the client format `jid/<resource>-<fingerprint>`; the server
+// sends only the fingerprint as a message's sender.
+const SENDER_ID: &str = "alice/Android-d1-5b2e9c4a-7f13-4d8e-a6b0-1c9f3e2d8a71";
+const RECEIVER_ID: &str = "bob/Android-d1-c84f1a3d-2e6b-4f9c-b7d5-0a3e6c1f9b42";
+const CAROL_ID: &str = "carol/Android-d1-1e7a4b9c-3d52-4c8f-9e06-b2f5a7d3c194";
+
+/// The fingerprint part of a `jid/<resource>-<fingerprint>` member id.
+fn fingerprint(member_id: &str) -> &str {
+    let (_, resource) = member_id.split_once('/').expect("jid/resource");
+    resource
+        .splitn(3, '-')
+        .nth(2)
+        .expect("resource-fingerprint")
+}
 
 fn temp_db_path(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -116,7 +128,7 @@ fn build_commit_messages(
         messages.push(MlsMessage {
             blob: update_result.commit,
             epoch: update_result.current_epoch,
-            sender: SENDER_ID.to_owned(),
+            sender: fingerprint(SENDER_ID).to_owned(),
             message_type: MessageType::Commit,
         });
     }
@@ -662,7 +674,7 @@ fn test_welcome_recovers_group_that_cannot_load() {
                 messages: vec![MlsMessage {
                     blob: added.welcome,
                     epoch: welcome_epoch as u64,
-                    sender: SENDER_ID.to_owned(),
+                    sender: fingerprint(SENDER_ID).to_owned(),
                     message_type: MessageType::Welcome,
                 }],
                 current_epoch: welcome_epoch,
@@ -701,7 +713,7 @@ fn test_failed_welcome_keeps_load_group_error() {
                 messages: vec![MlsMessage {
                     blob: vec![0xff],
                     epoch: epoch as u64,
-                    sender: SENDER_ID.to_owned(),
+                    sender: fingerprint(SENDER_ID).to_owned(),
                     message_type: MessageType::Welcome,
                 }],
                 current_epoch: epoch,
@@ -735,10 +747,10 @@ fn test_load_group_error_keeps_readd_proposals() {
     drop(raw);
 
     let readd = create_custom_proposal(
-        "carol/device-1",
+        CAROL_ID,
         group_id,
         CreateCustomProposalArgs {
-            mls_fingerprint: "carol-fingerprint".to_owned(),
+            mls_fingerprint: fingerprint(CAROL_ID).to_owned(),
             custom_proposal_type: CustomProposalType::ReAdd,
         },
     );
@@ -751,7 +763,7 @@ fn test_load_group_error_keeps_readd_proposals() {
                 messages: vec![MlsMessage {
                     blob: readd,
                     epoch: epoch as u64,
-                    sender: "carol-fingerprint".to_owned(),
+                    sender: fingerprint(CAROL_ID).to_owned(),
                     message_type: MessageType::Proposal,
                 }],
                 current_epoch: epoch,
@@ -807,12 +819,12 @@ fn remove_proposal(member_id: &str, group_id: &str, epoch: u64) -> MlsMessage {
             member_id,
             group_id,
             CreateCustomProposalArgs {
-                mls_fingerprint: format!("{member_id}-fingerprint"),
+                mls_fingerprint: fingerprint(member_id).to_owned(),
                 custom_proposal_type: CustomProposalType::Remove,
             },
         ),
         epoch,
-        sender: format!("{member_id}-fingerprint"),
+        sender: fingerprint(member_id).to_owned(),
         message_type: MessageType::Proposal,
     }
 }
@@ -825,7 +837,7 @@ fn test_remove_proposal_for_member_added_in_same_batch() {
 
     // The sender adds carol; the receiver has not seen that commit yet.
     let carol_key_package = generate_key_package(
-        "carol/device-1",
+        CAROL_ID,
         &fixture.sender_provider,
         DEFAULT_CIPHERSUITE,
         false,
@@ -847,10 +859,10 @@ fn test_remove_proposal_for_member_added_in_same_batch() {
         MlsMessage {
             blob: add_result.commit,
             epoch: add_result.current_epoch,
-            sender: SENDER_ID.to_owned(),
+            sender: fingerprint(SENDER_ID).to_owned(),
             message_type: MessageType::Commit,
         },
-        remove_proposal("carol/device-1", group_id, add_result.current_epoch + 1),
+        remove_proposal(CAROL_ID, group_id, add_result.current_epoch + 1),
     ];
     let result = process_messages(&fixture, group_id, before_epoch, messages);
 
@@ -874,7 +886,7 @@ fn test_remove_proposal_for_non_member_is_ignored() {
         &fixture,
         group_id,
         epoch as i64,
-        vec![remove_proposal("carol/device-1", group_id, epoch + 1)],
+        vec![remove_proposal(CAROL_ID, group_id, epoch + 1)],
     );
 
     let group_result = &result.group_results[0];

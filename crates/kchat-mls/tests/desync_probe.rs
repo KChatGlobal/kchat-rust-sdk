@@ -18,8 +18,8 @@ use kchat_mls::{
 use openmls::group::{MlsGroupCreateConfig, MlsGroupJoinConfig};
 use uq_openmls::{
     core::{
-        DEFAULT_CIPHERSUITE, add_members, create_group, generate_key_package, group,
-        group_context, group_signer, leave_group, merge_pending_commit, process_operation_message,
+        DEFAULT_CIPHERSUITE, add_members, create_group, generate_key_package, group, group_context,
+        group_signer, leave_group, merge_pending_commit, process_operation_message,
         process_welcome,
     },
     provider::SqliteProvider,
@@ -30,11 +30,21 @@ const BOB: &str = "bob/Android-d1-c84f1a3d-2e6b-4f9c-b7d5-0a3e6c1f9b42";
 const CAROL: &str = "carol/Android-d1-1e7a4b9c-3d52-4c8f-9e06-b2f5a7d3c194";
 
 fn fp(member_id: &str) -> String {
-    member_id.split_once('/').unwrap().1.splitn(3, '-').nth(2).unwrap().to_owned()
+    member_id
+        .split_once('/')
+        .unwrap()
+        .1
+        .splitn(3, '-')
+        .nth(2)
+        .unwrap()
+        .to_owned()
 }
 
 fn db(prefix: &str) -> (PathBuf, String) {
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("{prefix}-{}-{n}.sqlite", std::process::id()));
     let s = p.to_string_lossy().into_owned();
     (p, s)
@@ -47,7 +57,10 @@ fn cleanup(p: &Path) {
 }
 
 fn join_cfg() -> MlsGroupJoinConfig {
-    MlsGroupJoinConfig::builder().use_ratchet_tree_extension(true).max_past_epochs(32).build()
+    MlsGroupJoinConfig::builder()
+        .use_ratchet_tree_extension(true)
+        .max_past_epochs(32)
+        .build()
 }
 
 struct World {
@@ -82,7 +95,13 @@ fn world(tag: &str) -> World {
     merge_pending_commit(&mut ag, &alice).unwrap();
     process_welcome(&bob, &add.welcome, &join_cfg()).unwrap();
     process_welcome(&carol, &add.welcome, &join_cfg()).unwrap();
-    World { alice, bob, carol, paths: vec![pa, pb, pc, ps], status: s }
+    World {
+        alice,
+        bob,
+        carol,
+        paths: vec![pa, pb, pc, ps],
+        status: s,
+    }
 }
 
 fn epoch(p: &SqliteProvider) -> u64 {
@@ -102,12 +121,26 @@ fn carol_leave_committed_by_alice(w: &World) -> (MlsMessage, MlsMessage) {
         .expect("alice commits the proposal");
     merge_pending_commit(&mut ag, &w.alice).unwrap();
     (
-        MlsMessage { blob: proposal, epoch: n, sender: fp(CAROL), message_type: MessageType::Proposal },
-        MlsMessage { blob: commit, epoch: n, sender: fp(ALICE), message_type: MessageType::Commit },
+        MlsMessage {
+            blob: proposal,
+            epoch: n,
+            sender: fp(CAROL),
+            message_type: MessageType::Proposal,
+        },
+        MlsMessage {
+            blob: commit,
+            epoch: n,
+            sender: fp(ALICE),
+            message_type: MessageType::Commit,
+        },
     )
 }
 
-fn run_batch(w: &World, provider: &SqliteProvider, msgs: Vec<MlsMessage>) -> ProcessAllMessagesResult {
+fn run_batch(
+    w: &World,
+    provider: &SqliteProvider,
+    msgs: Vec<MlsMessage>,
+) -> ProcessAllMessagesResult {
     let conn = open_group_status_connection(&w.status, &None).unwrap();
     let ctx = group_context(provider, G).unwrap();
     let e = ctx.epoch().as_u64() as i64;
@@ -137,7 +170,11 @@ fn probe_proposal_then_by_reference_commit() {
     let n = epoch(&w.bob);
     let (p, c) = carol_leave_committed_by_alice(&w);
     let r = run_batch(&w, &w.bob, vec![p, c]);
-    eprintln!("ordered: bob epoch {n} -> {} result {:?}", epoch(&w.bob), r.group_results);
+    eprintln!(
+        "ordered: bob epoch {n} -> {} result {:?}",
+        epoch(&w.bob),
+        r.group_results
+    );
     w.paths.iter().for_each(|p| cleanup(p));
 }
 
@@ -148,10 +185,18 @@ fn probe_commit_failure_then_later_message_persists_consumed_secret() {
     let (p, c) = carol_leave_committed_by_alice(&w);
     // Batch where the commit comes first: it decrypts, then fails for the missing proposal.
     let r1 = run_batch(&w, &w.bob, vec![c.clone(), p.clone()]);
-    eprintln!("commit-first: bob epoch {n} -> {} result {:?}", epoch(&w.bob), r1.group_results);
+    eprintln!(
+        "commit-first: bob epoch {n} -> {} result {:?}",
+        epoch(&w.bob),
+        r1.group_results
+    );
     // Retry the same commit, now with the proposal before it (what a later sync would see).
     let r2 = run_batch(&w, &w.bob, vec![p, c]);
-    eprintln!("retry ordered: bob epoch -> {} result {:?}", epoch(&w.bob), r2.group_results);
+    eprintln!(
+        "retry ordered: bob epoch -> {} result {:?}",
+        epoch(&w.bob),
+        r2.group_results
+    );
     w.paths.iter().for_each(|p| cleanup(p));
 }
 
@@ -197,7 +242,10 @@ fn concurrent_leave_during_batch(inject: bool) {
     let ctx = group_context(&w.alice, G).unwrap();
     let th = ctx.tree_hash().to_vec();
     let msg = |b: &Vec<u8>, who: &str| MlsMessage {
-        blob: b.clone(), epoch: n, sender: fp(who), message_type: MessageType::Proposal,
+        blob: b.clone(),
+        epoch: n,
+        sender: fp(who),
+        message_type: MessageType::Proposal,
     };
     let do_leave = || {
         let mut g = group(&w.alice, G, []).unwrap();
@@ -222,7 +270,10 @@ fn concurrent_leave_during_batch(inject: bool) {
         },
         &join_cfg(),
         Some(&|line: String| {
-            if inject && line.starts_with("start process proposal") && own_leave.lock().unwrap().is_none() {
+            if inject
+                && line.starts_with("start process proposal")
+                && own_leave.lock().unwrap().is_none()
+            {
                 do_leave();
             }
         }),
@@ -236,7 +287,9 @@ fn concurrent_leave_during_batch(inject: bool) {
     clear_pending_proposals(&mut ag, &w.alice).unwrap();
     let mut ag = group(&w.alice, G, []).unwrap();
     let s = group_signer(&ag, &w.alice).unwrap();
-    let commit = remove_members(&mut ag, &w.alice, &s, &[BOB]).unwrap().commit;
+    let commit = remove_members(&mut ag, &w.alice, &s, &[BOB])
+        .unwrap()
+        .commit;
 
     // Dave saw Alice's leave proposal in realtime, then the commit.
     let mut dg = group(&dave, G, [own_leave.as_slice()]).unwrap();
@@ -309,8 +362,18 @@ fn probe_rebuild_after_leave_reuses_generation() {
             group_messages: vec![AllMessagesOfGroupArgs {
                 group_id: G.to_owned(),
                 messages: vec![
-                    MlsMessage { blob: add.welcome.clone(), epoch: n, sender: fp(ALICE), message_type: MessageType::Welcome },
-                    MlsMessage { blob: carol_leave.clone(), epoch: n, sender: fp(CAROL), message_type: MessageType::Proposal },
+                    MlsMessage {
+                        blob: add.welcome.clone(),
+                        epoch: n,
+                        sender: fp(ALICE),
+                        message_type: MessageType::Welcome,
+                    },
+                    MlsMessage {
+                        blob: carol_leave.clone(),
+                        epoch: n,
+                        sender: fp(CAROL),
+                        message_type: MessageType::Proposal,
+                    },
                 ],
                 current_epoch: n as i64,
                 current_tree_hash: vec![],
@@ -322,22 +385,33 @@ fn probe_rebuild_after_leave_reuses_generation() {
         None,
     )
     .unwrap();
-    eprintln!("rebuild: desk group exists={} epoch={:?} to_remove={:?}",
-        group_context(&desk, G).is_ok(), group_context(&desk, G).map(|c| c.epoch().as_u64()).ok(),
-        r.group_results.first().map(|g| g.members_to_remove.len()));
+    eprintln!(
+        "rebuild: desk group exists={} epoch={:?} to_remove={:?}",
+        group_context(&desk, G).is_ok(),
+        group_context(&desk, G).map(|c| c.epoch().as_u64()).ok(),
+        r.group_results.first().map(|g| g.members_to_remove.len())
+    );
 
     // "Received queued RemoveProposal" -> desktop commits Carol's removal.
     let mut dg = group(&desk, G, []).unwrap();
     let ds = group_signer(&dg, &desk).unwrap();
-    let commit = remove_members(&mut dg, &desk, &ds, &[CAROL]).unwrap().commit;
+    let commit = remove_members(&mut dg, &desk, &ds, &[CAROL])
+        .unwrap()
+        .commit;
 
     // Alice saw the desktop's leave proposal in realtime, then gets the commit.
     let mut ag = group(&alice, G, [desk_leave.as_slice()]).unwrap();
     let p = process_proposal_message(&mut ag, &alice, &desk_leave);
     let mut ag = group(&alice, G, [commit.as_slice()]).unwrap();
     let c = process_operation_message(&mut ag, &alice, &commit);
-    eprintln!("rebuild: alice proposal ok={} commit={:?} epoch {n} -> {}",
-        p.is_ok(), c.as_ref().map(|_| "ok").map_err(|e| e.to_string()), epoch(&alice));
+    eprintln!(
+        "rebuild: alice proposal ok={} commit={:?} epoch {n} -> {}",
+        p.is_ok(),
+        c.as_ref().map(|_| "ok").map_err(|e| e.to_string()),
+        epoch(&alice)
+    );
     // Control: a member that never saw the leave proposal.
-    for p in [pa, pb, pc, ps] { cleanup(&p); }
+    for p in [pa, pb, pc, ps] {
+        cleanup(&p);
+    }
 }

@@ -1,5 +1,8 @@
 // Regression coverage for incomplete local groups and concurrent reads.
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
 use kchat_mobile_sdk_rs::mls::UqMls;
 use rusqlite::Connection;
@@ -9,8 +12,14 @@ fn fixture() -> (UqMls, Connection) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let base =
-        std::env::temp_dir().join(format!("delete-group-debug-{}-{nonce}", std::process::id()));
+    // The clock alone is not unique: tests run in parallel and macOS reports
+    // microseconds, so two fixtures could share a database file.
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let base = std::env::temp_dir().join(format!(
+        "delete-group-debug-{}-{nonce}-{id}",
+        std::process::id()
+    ));
     let mls_path = base.with_extension("mls.sqlite");
     let status_path = base.with_extension("status.sqlite");
     let api = UqMls::new(

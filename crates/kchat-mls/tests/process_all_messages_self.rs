@@ -25,8 +25,19 @@ use uq_openmls::{
     provider::SqliteProvider,
 };
 
-const ALICE: &str = "alice/d1";
-const BOB: &str = "bob/d1";
+// Member ids use the client format `jid/<resource>-<fingerprint>`; the server
+// sends only the fingerprint as a message's sender.
+const ALICE: &str = "alice/Android-d1-5b2e9c4a-7f13-4d8e-a6b0-1c9f3e2d8a71";
+const BOB: &str = "bob/Android-d1-c84f1a3d-2e6b-4f9c-b7d5-0a3e6c1f9b42";
+
+/// The fingerprint part of a `jid/<resource>-<fingerprint>` member id.
+fn fingerprint(member_id: &str) -> &str {
+    let (_, resource) = member_id.split_once('/').expect("jid/resource");
+    resource
+        .splitn(3, '-')
+        .nth(2)
+        .expect("resource-fingerprint")
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -107,7 +118,7 @@ impl World {
         MlsMessage {
             blob,
             epoch: self.alice_epoch(),
-            sender: "fp".to_owned(),
+            sender: fingerprint(ALICE).to_owned(),
             message_type: MessageType::Commit,
         }
     }
@@ -116,7 +127,7 @@ impl World {
         MlsMessage {
             blob,
             epoch: self.alice_epoch(),
-            sender: "fp".to_owned(),
+            sender: fingerprint(ALICE).to_owned(),
             message_type: MessageType::Welcome,
         }
     }
@@ -293,7 +304,7 @@ fn external_rejoin_then_more_commits_in_same_batch() {
     let own = MlsMessage {
         blob: joined.commit,
         epoch: world.alice_epoch(),
-        sender: BOB.to_owned(),
+        sender: fingerprint(BOB).to_owned(),
         message_type: MessageType::Commit,
     };
     let update = world.alice_updates();
@@ -319,7 +330,7 @@ impl World {
         MlsMessage {
             blob: updated.commit,
             epoch: updated.current_epoch + 1,
-            sender: "d1".to_owned(),
+            sender: fingerprint(BOB).to_owned(),
             message_type: MessageType::Commit,
         }
     }

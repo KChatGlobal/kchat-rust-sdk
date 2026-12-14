@@ -31,9 +31,21 @@ use uq_openmls::{
     provider::SqliteProvider,
 };
 
-const ALICE: &str = "alice/d1";
-const BOB: &str = "bob/d1";
-const CAROL: &str = "carol/d1";
+// Member ids use the client format `jid/<resource>-<fingerprint>`; the server
+// sends only the fingerprint as a message's sender.
+const ALICE: &str = "alice/Android-d1-5b2e9c4a-7f13-4d8e-a6b0-1c9f3e2d8a71";
+const BOB: &str = "bob/Android-d1-c84f1a3d-2e6b-4f9c-b7d5-0a3e6c1f9b42";
+const CAROL: &str = "carol/Android-d1-1e7a4b9c-3d52-4c8f-9e06-b2f5a7d3c194";
+const CAROL_D2: &str = "carol/Android-d2-9d3c6e2f-8a41-4b7e-a5c9-4f1b8e6d2a07";
+
+/// The fingerprint part of a `jid/<resource>-<fingerprint>` member id.
+fn fingerprint(member_id: &str) -> &str {
+    let (_, resource) = member_id.split_once('/').expect("jid/resource");
+    resource
+        .splitn(3, '-')
+        .nth(2)
+        .expect("resource-fingerprint")
+}
 
 fn temp_db_path(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -174,7 +186,11 @@ impl World {
         let proposal = leave_group(&mut carol_group, &self.carol.provider, &signer)
             .expect("leave")
             .proposal;
-        self.proposal(proposal, self.carol.epoch(&self.group_id) + 1, "carol-fp")
+        self.proposal(
+            proposal,
+            self.carol.epoch(&self.group_id) + 1,
+            fingerprint(CAROL),
+        )
     }
 
     fn custom(&self, member_id: &str, kind: CustomProposalType, epoch: u64) -> MlsMessage {
@@ -182,18 +198,18 @@ impl World {
             member_id,
             &self.group_id,
             CreateCustomProposalArgs {
-                mls_fingerprint: format!("{member_id}-fp"),
+                mls_fingerprint: fingerprint(member_id).to_owned(),
                 custom_proposal_type: kind,
             },
         );
-        self.proposal(blob, epoch, &format!("{member_id}-fp"))
+        self.proposal(blob, epoch, fingerprint(member_id))
     }
 
     fn commit(&self, blob: Vec<u8>, epoch: u64) -> MlsMessage {
         MlsMessage {
             blob,
             epoch,
-            sender: "alice-fp".to_owned(),
+            sender: fingerprint(ALICE).to_owned(),
             message_type: MessageType::Commit,
         }
     }
@@ -408,17 +424,20 @@ fn leave_then_other_device_joins_in_same_batch_is_not_reported() {
     };
     let join = join_by_external_commit(
         &carol_d2.provider,
-        "carol/d2",
+        CAROL_D2,
         &info,
         DEFAULT_CIPHERSUITE,
         &join_config(),
         None,
     )
-    .expect("carol/d2 joins");
+    .expect("carol d2 joins");
     let mut alice_group = group(&world.alice.provider, &world.group_id, []).expect("alice group");
     process_operation_message(&mut alice_group, &world.alice.provider, &join.commit)
         .expect("alice applies join");
-    let join = world.commit(join.commit, world.alice.epoch(&world.group_id));
+    let join = MlsMessage {
+        sender: fingerprint(CAROL_D2).to_owned(),
+        ..world.commit(join.commit, world.alice.epoch(&world.group_id))
+    };
 
     let result = world.bob_processes(vec![leave, join]);
     cleanup_db(&carol_d2.db);
@@ -434,7 +453,7 @@ fn readd_then_other_device_leaves_in_same_batch_is_not_reported() {
     let add = world.add_carol();
     world.bob_processes(vec![add]);
     let readd = world.custom(
-        "carol/d2",
+        CAROL_D2,
         CustomProposalType::ReAdd,
         world.bob.epoch(&world.group_id) + 1,
     );

@@ -4,8 +4,8 @@
 //!
 //! Actors: alice (a stable member who makes the group's commits), bob (the
 //! receiver under test, a stable member) and the users whose membership
-//! changes: carol (`carol/d1`, and `carol/d2` with `KCHAT_DEVICES=2`) and,
-//! with `KCHAT_USERS=2`, dave (`dave/d1`).
+//! changes: carol (device `d1`, and `d2` with `KCHAT_DEVICES=2`) and, with
+//! `KCHAT_USERS=2`, dave (device `d1`).
 //!
 //! The events, what allows them and what they do are the actions of the TLA+
 //! model (there `ExtJoin` is also bounded by `MaxLeaves`). Each history is
@@ -80,13 +80,28 @@ use uq_openmls::{
     provider::SqliteProvider,
 };
 
-const ALICE: &str = "alice/d1";
-const BOB: &str = "bob/d1";
+// Member ids use the client format `jid/<resource>-<fingerprint>`; the server
+// sends only the fingerprint as a message's sender.
+const ALICE: &str = "alice/Android-d1-5b2e9c4a-7f13-4d8e-a6b0-1c9f3e2d8a71";
+const BOB: &str = "bob/Android-d1-c84f1a3d-2e6b-4f9c-b7d5-0a3e6c1f9b42";
 const USERS: [&str; 2] = ["carol", "dave"];
-const IDS: [&str; 3] = ["carol/d1", "carol/d2", "dave/d1"];
+const IDS: [&str; 3] = [
+    "carol/Android-d1-1e7a4b9c-3d52-4c8f-9e06-b2f5a7d3c194",
+    "carol/Android-d2-9d3c6e2f-8a41-4b7e-a5c9-4f1b8e6d2a07",
+    "dave/Android-d1-6a0f2d8b-4e95-4a1c-8b37-e9c2d5f1a068",
+];
 const OWNER: [usize; 3] = [0, 0, 1];
 const U: usize = USERS.len();
 const N: usize = IDS.len();
+
+/// The fingerprint part of a `jid/<resource>-<fingerprint>` member id.
+fn fingerprint(member_id: &str) -> &str {
+    let (_, resource) = member_id.split_once('/').expect("jid/resource");
+    resource
+        .splitn(3, '-')
+        .nth(2)
+        .expect("resource-fingerprint")
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -777,29 +792,32 @@ impl World {
         MlsMessage {
             blob,
             epoch: self.alice_group().epoch().as_u64(),
-            sender: "fp".to_owned(),
+            sender: fingerprint(ALICE).to_owned(),
             message_type: MessageType::Commit,
         }
     }
 
-    fn proposal(&self, blob: Vec<u8>) -> MlsMessage {
+    fn proposal(&self, d: usize, blob: Vec<u8>) -> MlsMessage {
         MlsMessage {
             blob,
             epoch: self.alice_group().epoch().as_u64() + 1,
-            sender: "fp".to_owned(),
+            sender: fingerprint(IDS[d]).to_owned(),
             message_type: MessageType::Proposal,
         }
     }
 
     fn custom(&self, d: usize, kind: CustomProposalType) -> MlsMessage {
-        self.proposal(create_custom_proposal(
-            IDS[d],
-            &self.group_id,
-            CreateCustomProposalArgs {
-                mls_fingerprint: format!("fp-{d}"),
-                custom_proposal_type: kind,
-            },
-        ))
+        self.proposal(
+            d,
+            create_custom_proposal(
+                IDS[d],
+                &self.group_id,
+                CreateCustomProposalArgs {
+                    mls_fingerprint: fingerprint(IDS[d]).to_owned(),
+                    custom_proposal_type: kind,
+                },
+            ),
+        )
     }
 
     /// Every device with a local group except those `skip` names applies
@@ -898,7 +916,10 @@ impl World {
                 process_operation_message(&mut g, &self.alice, &joined.commit)
                     .expect("alice applies join");
                 self.devices_apply(model, &joined.commit, |x| x == d);
-                vec![self.commit(joined.commit)]
+                vec![MlsMessage {
+                    sender: fingerprint(IDS[d]).to_owned(),
+                    ..self.commit(joined.commit)
+                }]
             }
             Event::LeaveMls(d) => {
                 let mut own = self.device_group(d);
@@ -906,7 +927,7 @@ impl World {
                 let proposal = leave_group(&mut own, &self.devices[d].provider, &signer)
                     .expect("leave")
                     .proposal;
-                let message = self.proposal(proposal);
+                let message = self.proposal(d, proposal);
                 self.drop_user(model, OWNER[d]);
                 vec![message]
             }

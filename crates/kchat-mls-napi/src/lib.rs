@@ -1592,8 +1592,7 @@ pub struct BatchJoinByExternalCommitTask {
 struct BatchJoinByExternalCommitItem {
     group_id: String,
     group_info: Vec<u8>,
-    ciphersuite: Ciphersuite,
-    join_config: MlsGroupJoinConfig,
+    prepared: Result<(Ciphersuite, MlsGroupJoinConfig), String>,
 }
 
 impl_identity_task!(
@@ -1619,13 +1618,30 @@ impl_identity_task!(
                         arg.group_id
                     ),
                 );
+                let (ciphersuite, join_config) = match &arg.prepared {
+                    Ok(prepared) => prepared,
+                    Err(err) => {
+                        emit_debug_log_async(
+                            callback,
+                            format!(
+                                "batch join by external commit error, group {}: {}",
+                                arg.group_id, err
+                            ),
+                        );
+                        return WrappedJoinByExternalCommitResult {
+                            group_id: arg.group_id.clone(),
+                            result: None,
+                            err: Some(err.clone()),
+                        };
+                    }
+                };
                 match this.provider.transaction(|tx_provider| {
                     core::join_by_external_commit(
                         tx_provider,
                         &this.client_id,
                         &arg.group_info,
-                        arg.ciphersuite,
-                        &arg.join_config,
+                        *ciphersuite,
+                        join_config,
                         this.public_key.clone(),
                     )
                 }) {
@@ -1935,6 +1951,21 @@ impl_identity_task!(MembersTask, Vec<String>, |this| {
         })
         .collect::<Vec<String>>();
     Ok(members)
+});
+
+pub struct GroupCiphersuiteTask {
+    provider: SqliteProvider,
+    group_id: String,
+}
+
+impl_identity_task!(GroupCiphersuiteTask, MlsCiphersuite, |this| {
+    let mls_group = this
+        .provider
+        .load_group(&this.group_id)
+        .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e.to_string()))?;
+    Ok(KchatCiphersuite::from_u16(mls_group.ciphersuite() as u16)
+        .map_err(Error::from)?
+        .into())
 });
 
 pub struct ProcessCustomProposalMessageTask {
@@ -2508,17 +2539,20 @@ impl UqMls {
         let args = args
             .into_iter()
             .map(|arg| {
-                let ciphersuite =
-                    core::group_info_ciphersuite(&arg.group_info).map_err(Error::from)?;
-                self.require_supported_ciphersuite_u16(ciphersuite as u16)?;
-                Ok(BatchJoinByExternalCommitItem {
+                let prepared = core::group_info_ciphersuite(&arg.group_info)
+                    .map_err(Error::from)
+                    .and_then(|ciphersuite| {
+                        self.require_supported_ciphersuite_u16(ciphersuite as u16)
+                    })
+                    .map(|ciphersuite| (ciphersuite, self.build_join_config_for(ciphersuite, None)))
+                    .map_err(|err| err.to_string());
+                BatchJoinByExternalCommitItem {
                     group_id: arg.group_id,
                     group_info: arg.group_info,
-                    ciphersuite,
-                    join_config: self.build_join_config_for(ciphersuite, None),
-                })
+                    prepared,
+                }
             })
-            .collect::<napi::Result<Vec<_>>>()?;
+            .collect();
         Ok(AsyncTask::new(BatchJoinByExternalCommitTask {
             conn: self.conn.clone(),
             provider: self.provider.clone(),
@@ -2709,6 +2743,17 @@ impl UqMls {
             provider: self.provider.clone(),
             group_id,
             callback: build_log_callback(callback)?,
+        }))
+    }
+
+    #[napi]
+    pub fn group_ciphersuite(
+        &self,
+        group_id: String,
+    ) -> napi::Result<AsyncTask<GroupCiphersuiteTask>> {
+        Ok(AsyncTask::new(GroupCiphersuiteTask {
+            provider: self.provider.clone(),
+            group_id,
         }))
     }
 

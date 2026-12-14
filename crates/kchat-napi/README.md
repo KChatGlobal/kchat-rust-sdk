@@ -3,6 +3,22 @@
 This crate provides unified bindings for the KChat MLS and backup Rust SDKs using [NAPI-RS](https://napi.rs/).
 The Node.js package is `@kchat/napi`. The existing `@kchat/mls-napi` package remains available.
 
+## Multiple MLS ciphersuites
+
+The SDK uses one libcrux crypto provider and can keep groups using classic,
+XWing, and full-PQ ciphersuites in the same local storage. Use
+`newWithCiphersuitePolicy(preferredCiphersuite, supportedCiphersuites)` to
+enable more than one suite, then use `generateKeyPackagesFor` and
+`createGroupWithCiphersuite` for a specific suite, and `groupCiphersuite` to
+read the suite of a stored group. Existing API methods remain available and use
+the preferred suite.
+
+Each KeyPackage belongs to one ciphersuite. A group keeps the suite selected at
+creation; changing a client's preferred suite never changes existing groups.
+Classic and XWing Welcomes carry an embedded ratchet tree. A full-PQ Welcome
+requires the separately transported ratchet tree and must be processed with
+`processWelcomeWithRatchetTree`.
+
 ## Prerequisites
 
 - Install stable `Rust` with support for edition 2024.
